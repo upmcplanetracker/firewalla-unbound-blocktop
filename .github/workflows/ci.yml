@@ -78,7 +78,7 @@ jobs:
             --security-opt no-new-privileges --entrypoint sh blocktop:scan \
             -c 'id -u && id -g && touch /data/db/w /data/logs/w && ssh -V'
       - name: Trivy scan
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@v0.36.0  # post-CVE-2026-33634 release; pin to SHA
         with:
           image-ref: blocktop:scan
           severity: CRITICAL,HIGH
