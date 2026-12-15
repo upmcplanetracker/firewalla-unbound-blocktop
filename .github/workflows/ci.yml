@@ -76,7 +76,7 @@ jobs:
           test "$rc" -eq 2   # fails fast on missing FW_HOST/key, exit 2
           docker run --rm --user 1000:1000 --read-only --tmpfs /tmp --cap-drop ALL \
             --security-opt no-new-privileges --entrypoint sh blocktop:scan \
-            -c 'id -u && id -g && touch /data/db/w /data/logs/w && ssh -V'
+            -c 'id -u && id -g && touch /data/db/w /data/logs/w && ssh -V && getent passwd 1000'
       - name: Trivy scan
         uses: aquasecurity/trivy-action@v0.36.0  # post-CVE-2026-33634 release; pin to SHA
         with:
@@ -87,7 +87,7 @@ jobs:
           format: sarif
           output: trivy.sarif
       - name: Upload Trivy results
-        if: always()
+        if: always() && hashFiles('trivy.sarif') != ''
         uses: github/codeql-action/upload-sarif@v3
         with:
           sarif_file: trivy.sarif

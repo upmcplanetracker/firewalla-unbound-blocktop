@@ -26,9 +26,13 @@ LABEL org.opencontainers.image.title="blocktop" \
       org.opencontainers.image.licenses="MIT"
 
 # openssh-client only; /data pre-owned by 1000:1000 so no root step at runtime.
+# ssh refuses to run without a passwd entry for the current UID, so create one.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends openssh-client \
  && rm -rf /var/lib/apt/lists/* \
+ && groupadd --gid 1000 blocktop \
+ && useradd --uid 1000 --gid 1000 --no-create-home --home-dir /tmp \
+      --shell /usr/sbin/nologin blocktop \
  && mkdir -p /data/logs /data/db \
  && chown -R 1000:1000 /data \
  && chmod 0750 /data /data/logs /data/db
