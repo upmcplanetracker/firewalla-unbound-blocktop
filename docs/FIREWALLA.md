@@ -79,7 +79,8 @@ F=/home/pi/.firewalla/config/unbound_local/00-blocktop-allow.conf; L='    local-
 - A `transparent` zone for the exact name beats a blocking parent zone (`rlcdn.com.`), so lookups resolve normally.
 - When the name *is* a blocklist zone, Unbound keeps whichever definition it loads first and warns about the duplicate. `unbound_local/*.conf` loads in name order, so keep `ALLOW_FILE` sorting before your blocklist files (the default starts with `00-`).
 - The persistent file takes effect at Unbound's next restart; the first command covers you until then.
-- Keeping allows in their own file means regenerating the blocklists never removes them. To undo, delete the line (and run `local_zone_remove <name>.` for the runtime entry).
+- Keeping allows in their own file means regenerating the blocklists never removes them (firewalla-huge-blocklists only replaces files it generated).
+- With firewalla-huge-blocklists: don't allow a name that is the **first entry** of one of its list files. Its update test checks that this name is still blocked, and aborts the update if it isn't. To undo, delete the line (and run `local_zone_remove <name>.` for the runtime entry).
 
 ## Firewalla quirks blocktop handles
 

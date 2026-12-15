@@ -68,6 +68,8 @@ Every block line names the local-zone that matched (`rlcdn.com.` for `id.rlcdn.c
 | Rename a list | The old name becomes removed, the new name current |
 | Merge several lists into one file | One list (blocktop sees files, not sources) |
 
+**Allowing with the drill-down's allow file:** `update_dns.sh` never touches `00-blocktop-allow.conf` (it only replaces files it generated), so allows survive updates. Don't allow a name that is the first entry of one of its list files: its config test probes that name and aborts the update if it isn't blocked.
+
 `(unlisted)`: blocks whose zone is in no indexed file, e.g. zones added by hand elsewhere, a list deleted before blocktop indexed it, or `LISTS_ENABLED=false`.
 
 ## Where you see it
