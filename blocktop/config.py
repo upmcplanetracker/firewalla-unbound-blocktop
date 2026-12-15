@@ -21,6 +21,7 @@ DEFAULT_BLOCK_ACTIONS = (
     "always_null,always_nxdomain,always_refuse,always_deny,refuse,deny,inform_deny"
 )
 DEFAULT_WEB_BIND = "localhost:8080"
+DEFAULT_ALLOW_FILE = "/home/pi/.firewalla/config/unbound_local/00-blocktop-allow.conf"
 _SECRET_NAME = re.compile(r"PASS|SECRET|TOKEN", re.IGNORECASE)
 _SAFE_URL = re.compile(r"(https?://[A-Za-z0-9.\-\[\]:]+(/[A-Za-z0-9._~/-]*)?)?")
 _SAFE_REMOTE_PATH = re.compile(r"^/[A-Za-z0-9._/-]+$")
@@ -64,6 +65,9 @@ class Config:
     remote_rotate_hours: int
     remote_max_mb: int
     remote_delete: bool
+    # Query stats / allow helper
+    qstats_enabled: bool
+    allow_file: str
     # Storage
     log_dir: Path
     db_path: Path
@@ -79,6 +83,7 @@ class Config:
     live_follow_max_minutes: int
     # UI
     top_n: int
+    new_window_hours: int
     week_mode: str
     ui_refresh_seconds: int
     # Web
@@ -297,6 +302,8 @@ def load(env: Mapping[str, str] | None = None, *, require_ssh: bool = True) -> C
         remote_rotate_hours=e.int_("REMOTE_ROTATE_HOURS", 24, 1, 168),
         remote_max_mb=e.int_("REMOTE_MAX_MB", 100, 1, 4096),
         remote_delete=e.bool_("REMOTE_DELETE", True),
+        qstats_enabled=e.bool_("QSTATS_ENABLED", True),
+        allow_file=e.str_("ALLOW_FILE", DEFAULT_ALLOW_FILE, _SAFE_REMOTE_PATH),
         log_dir=Path(e.str_("LOG_DIR", "/data/logs")),
         db_path=Path(e.str_("DB_PATH", "/data/db/blocktop.db")),
         days_keep_data=e.int_("DAYS_KEEP_DATA", 30, 1, 365),
@@ -308,6 +315,7 @@ def load(env: Mapping[str, str] | None = None, *, require_ssh: bool = True) -> C
         live_poll_seconds=e.int_("LIVE_POLL_SECONDS", 10, 5, 300),
         live_follow_max_minutes=e.int_("LIVE_FOLLOW_MAX_MINUTES", 15, 1, 120),
         top_n=e.int_("TOP_N", 20, 5, 200),
+        new_window_hours=e.int_("NEW_WINDOW_HOURS", 24, 1, 168),
         week_mode=e.str_("WEEK_MODE", "rolling", choices=("rolling", "calendar")),
         ui_refresh_seconds=e.int_("UI_REFRESH_SECONDS", 5, 1, 3600),
         web_enabled=e.bool_("WEB_ENABLED", False),

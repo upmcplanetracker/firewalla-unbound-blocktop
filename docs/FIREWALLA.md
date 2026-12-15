@@ -45,6 +45,7 @@ Every command runs as `pi` over SSH and is built only from validated settings.
 
 | When | Command |
 |---|---|
+| Every pull (`QSTATS_ENABLED=true`) | `LD_LIBRARY_PATH=$U $U/unbound-control -c $U/unbound.conf stats_noreset` (read-only; counters are not reset) |
 | Every pull | `find /log/blocktop -maxdepth 1 -type f -name 'blocks.log*' -printf '%i %s %f\n'` |
 | Every pull | `dd if=… iflag=skip_bytes,count_bytes skip=<offset> count=<n>` (reads only the new bytes) |
 | Small files only | `head -c <n> … \| sha256sum` (detects a reused inode) |
@@ -57,6 +58,22 @@ If `log_reopen` fails, the rename is undone straight away, so Unbound never writ
 
 Set `REMOTE_DELETE=false` for strictly read-only operation. You then own log growth on the Firewalla.
 
+## Allowing a domain
+
+The drill-down (Enter on a domain) shows two commands; `a` copies both. blocktop only displays them: you run them on the Firewalla.
+
+```bash
+# Now, no restart; lost when Unbound restarts
+LD_LIBRARY_PATH=$U $U/unbound-control -c $U/unbound.conf local_zone id.rlcdn.com. transparent
+# Persistent; idempotent; creates ALLOW_FILE with "server:" if needed
+F=/home/pi/.firewalla/config/unbound_local/00-blocktop-allow.conf; L='    local-zone: "id.rlcdn.com." transparent'; [ -s "$F" ] || echo server: > "$F"; grep -qxF "$L" "$F" || echo "$L" >> "$F"
+```
+
+- A `transparent` zone for the exact name beats a blocking parent zone (`rlcdn.com.`), so lookups resolve normally.
+- When the name *is* a blocklist zone, Unbound keeps whichever definition it loads first and warns about the duplicate. `unbound_local/*.conf` loads in name order, so keep `ALLOW_FILE` sorting before your blocklist files (the default starts with `00-`).
+- The persistent file takes effect at Unbound's next restart; the first command covers you until then.
+- Keeping allows in their own file means regenerating the blocklists never removes them. To undo, delete the line (and run `local_zone_remove <name>.` for the runtime entry).
+
 ## Firewalla quirks blocktop handles
 
 - **Every block is logged twice.** dnsmasq forwards each query to Unbound twice, giving two lines with different source ports in the same second. `DEDUP_SECONDS=1` counts them once.
@@ -67,4 +84,4 @@ Set `REMOTE_DELETE=false` for strictly read-only operation. You then own log gro
 
 ## Package rule
 
-Never use apt or dpkg on the Firewalla. Package changes go through Firewalla's own `apt-get.sh`. blocktop needs no packages: `find`, `dd`, `head`, `tail`, `sha256sum`, `mv` and `rm` are already there.
+Never use apt or dpkg on the Firewalla. Package changes go through Firewalla's own `apt-get.sh`. blocktop needs no packages: `find`, `dd`, `head`, `tail`, `sha256sum`, `mv`, `rm` and the bundled `unbound-control` are already there.

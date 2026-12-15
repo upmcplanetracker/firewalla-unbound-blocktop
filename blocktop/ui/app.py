@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import csv
 import json
 from datetime import datetime
@@ -16,13 +17,36 @@ from textual.screen import ModalScreen, Screen
 from textual.timer import Timer
 from textual.widgets import ContentSwitcher, DataTable, Footer, Input, Sparkline, Static
 
+from blocktop.allow import allow_commands
 from blocktop.config import Config
+from blocktop.store import QueryStats
 from blocktop.ui.data import STATUS_STYLE, Reader, ago, bar, collapse, fmt_local, truncate
+from blocktop.windows import human_span
 
 PULL_WAIT_SECONDS = 60  # how long `r` waits for the daemon before giving up
 MAX_CHILDREN = 15  # subdomain rows shown per expanded site
-VIEWS = {"domains": "1 Domains", "clients": "2 Clients", "tlds": "3 TLDs", "health": "4 Health"}
+VIEWS = {
+    "domains": "1 Domains",
+    "clients": "2 Clients",
+    "tlds": "3 TLDs",
+    "health": "4 Health",
+    "new": "5 New",
+}
 NARROW = 120
+PCT_MIN_COVERAGE = 0.9  # show a window's block % only if stats cover this much of it
+
+
+def qstats_lines(qs: QueryStats | None, status: str | None) -> list[str]:
+    """Health-view lines for Unbound query stats (``status`` = last sampling outcome)."""
+    if status and status != "ok":
+        return [f"Query stats: {status}"]
+    if qs is None:
+        return ["Query stats: waiting for a second sample (one per pull)"]
+    return [
+        f"Queries:      ~{qs.est_queries:,} in {human_span(qs.span)} "
+        f"(~{qs.per_minute:,.0f}/min; Unbound counted {qs.queries:,}, dnsmasq forwards twice)",
+        f"Blocked:      {qs.block_pct or 0:.1f}% of queries   cache hits: {qs.cache_pct or 0:.1f}%",
+    ]
 
 
 def header_text(reader: Reader) -> Text:
@@ -56,13 +80,14 @@ class HelpScreen(ModalScreen[None]):
     BINDINGS: ClassVar[list[BindingType]] = [Binding("escape,q,question_mark", "dismiss", "Close")]
     TEXT = """[b]blocktop keys[/b]
 
-  1 2 3 4    Domains · Clients · TLDs · Health
+  1 2 3 4 5  Domains · Clients · TLDs · Health · New
   r          Pull now (stays on this view, refreshes when done)
   L          Open the Live window
   /          Filter domains (Esc clears)
   x          Expand / collapse every site into its subdomains (tree)
   g          Group by site / flat list of full domains
   Enter      On a site: expand or collapse it. On a domain: drill down
+             (drill-down: a copies the allow commands)
   p          Pause / resume auto-refresh
   e          Export current view (CSV + JSON)
   ?          This help
@@ -81,11 +106,15 @@ class HelpScreen(ModalScreen[None]):
 class DrillScreen(ModalScreen[None]):
     """Per-domain details."""
 
-    BINDINGS: ClassVar[list[BindingType]] = [Binding("escape,q", "dismiss", "Close")]
+    BINDINGS: ClassVar[list[BindingType]] = [
+        Binding("escape,q", "dismiss", "Close"),
+        Binding("a", "copy_allow", "Copy allow commands"),
+    ]
 
     def __init__(self, reader: Reader, domain: str) -> None:
         super().__init__()
         self.reader, self.domain = reader, domain
+        self.allow = allow_commands(reader.cfg, domain)
 
     def compose(self) -> ComposeResult:
         """Drill-down body."""
@@ -110,6 +139,28 @@ class DrillScreen(ModalScreen[None]):
                 "Matched blocklist zone(s): " + ", ".join(f"{z} ({n})" for z, n in d.zones[:8])
             )
             yield Static("Query types: " + ", ".join(f"{q} {n}" for q, n in d.qtypes[:8]))
+            yield Static(self._bt_allow_text(), id="drill-allow")
+
+    def _bt_allow_text(self) -> Text:
+        t = Text("\nAllow it (run on the Firewalla; blocktop never runs these):\n", style="bold")
+        if self.allow is None:
+            t.append("no safe command for this name (unexpected characters)", style="yellow")
+            return t
+        now, persistent = self.allow
+        t.append("now, until Unbound restarts:\n", style="dim")
+        t.append(now + "\n", style="green")
+        t.append("persistent (file must sort before your blocklists):\n", style="dim")
+        t.append(persistent, style="green")
+        t.append("\n[a] copy both", style="dim")
+        return t
+
+    def action_copy_allow(self) -> None:
+        """Copy both allow commands to the clipboard (OSC 52)."""
+        if self.allow is None:
+            self.notify("no safe command for this name", severity="warning")
+            return
+        self.app.copy_to_clipboard("\n".join(self.allow) + "\n")
+        self.notify("allow commands copied")
 
 
 class LiveScreen(Screen[None]):
@@ -239,7 +290,8 @@ class BlocktopApp(App[None]):
     #tops { grid-size: 4; grid-gutter: 0 1; height: 1fr; }
     .col { border: round $primary; height: 1fr; }
     .col DataTable { height: 1fr; }
-    #health, #clients { height: 1fr; }
+    #health, #clients, #new { height: 1fr; }
+    #new-table { height: 1fr; }
     #drill, #help-body { width: 90; height: auto; border: thick $accent; padding: 1 2;
                          background: $surface; }
     DrillScreen, HelpScreen { align: center middle; }
@@ -260,6 +312,7 @@ class BlocktopApp(App[None]):
         Binding("2", "view('clients')", "Clients", show=False),
         Binding("3", "view('tlds')", "TLDs", show=False),
         Binding("4", "view('health')", "Health", show=False),
+        Binding("5", "view('new')", "New", show=False),
         Binding("tab", "next_view", "Next view", show=False),
         Binding("escape", "clear_filter", "Clear", show=False),
     ]
@@ -307,6 +360,9 @@ class BlocktopApp(App[None]):
             with Vertical(id="health"):
                 yield Static(id="health-summary")
                 yield DataTable(id="pulls", zebra_stripes=True)
+            with Vertical(id="new"):
+                yield Static(id="new-summary")
+                yield DataTable(id="new-table", cursor_type="row", zebra_stripes=True)
         yield Footer()
 
     def on_mount(self) -> None:
@@ -314,6 +370,9 @@ class BlocktopApp(App[None]):
         pulls = self.query_one("#pulls", DataTable)
         pulls.add_columns(
             "Started", "Kind", "OK", "Bytes", "Lines", "Blocks", "Dup", "Errors", "Rotated", "Error"
+        )
+        self.query_one("#new-table", DataTable).add_columns(
+            "#", "Domain", "First blocked", "Count", ""
         )
         box = self.query_one("#filter", Input)
         box.can_focus = False
@@ -359,6 +418,8 @@ class BlocktopApp(App[None]):
             self._bt_refresh_tops()
         elif self.view == "health":
             self._bt_refresh_health()
+        elif self.view == "new":
+            self._bt_refresh_new()
 
     def _bt_is_open(self, site: str) -> bool:
         return self._bt_all_open != (site in self._bt_flipped)
@@ -370,9 +431,15 @@ class BlocktopApp(App[None]):
         # rank + count + 12-cell bar + cell padding + borders ≈ 31 columns of overhead
         name_width = max(12, (self.size.width or 160) // cols - 31)
         tree = self.view == "domains" and self.grouped
+        now = self.reader.now()
+        self._bt_rows = {}
         for w in wins:
             col = self.query_one(f"#c-{w.key}", Vertical)
-            col.border_title = f"{w.title} · {self.reader.total(w.since):,} blocked"
+            title = f"{w.title} · {self.reader.total(w.since):,} blocked"
+            qs = self.reader.qstats(w.since)
+            if qs and qs.block_pct is not None and qs.span >= PCT_MIN_COVERAGE * (now - w.since):
+                title += f" · {qs.block_pct:.1f}% of queries"
+            col.border_title = title
             col.border_subtitle = w.footer
             table = self.query_one(f"#t-{w.key}", DataTable)
             cursor, cursor_key = table.cursor_row, self._bt_cursor_key(table)
@@ -467,6 +534,8 @@ class BlocktopApp(App[None]):
             f"Retention: {cfg.days_keep_data} days   Source: {cfg.fw_user}@{cfg.fw_host}:"
             f"{cfg.remote_log_path}",
         ]
+        if cfg.qstats_enabled:
+            lines += qstats_lines(self.reader.qstats(0), st.qstats)
         if st.last_error:
             lines.append(f"Last error: {st.last_error}")
         if st.warnings:
@@ -488,13 +557,57 @@ class BlocktopApp(App[None]):
                 (str(err or ""))[:60],
             )
 
+    def _bt_refresh_new(self) -> None:
+        cfg, now = self.cfg, self.reader.now()
+        _since, rows = self.reader.newly(self.filter)
+        start = self.reader.history_start()
+        history = now - start if start else 0
+        t = Text()
+        t.append(f" First blocked in the last {cfg.new_window_hours}h ", style="bold reverse")
+        t.append(f"  {len(rows)} shown (top {cfg.top_n})")
+        t.append(f"  │ baseline: {human_span(history) if history else 'none'} of history")
+        if history < 2 * cfg.new_window_hours * 3600:
+            t.append(
+                "\n Not much history yet: most domains will look new until there is more.",
+                style="yellow",
+            )
+        self.query_one("#new-summary", Static).update(t)
+        table = self.query_one("#new-table", DataTable)
+        cursor_key = self._bt_cursor_key(table)
+        table.clear()
+        peak = rows[0][2] if rows else 0
+        name_width = max(20, (self.size.width or 160) - 50)
+        for rank, (domain, first, n) in enumerate(rows, 1):
+            table.add_row(
+                rank,
+                truncate(domain, name_width),
+                f"{fmt_local(first, cfg.tz, '%m-%d %H:%M')} ({ago(first, now)})",
+                f"{n:,}",
+                Text(bar(n, peak), style="red"),
+                key=f"d:{domain}",
+            )
+        self._bt_rows = {"new": [(d, n) for d, _f, n in rows]}
+        if table.row_count and cursor_key:
+            with contextlib.suppress(Exception):  # row gone: cursor stays where it was
+                table.move_cursor(row=table.get_row_index(cursor_key))
+
     # ------------------------------------------------------------- actions
 
     def action_view(self, view: str) -> None:
         """Switch view."""
         self.view = view
-        target = {"domains": "tops", "tlds": "tops", "clients": "clients", "health": "health"}
+        target = {
+            "domains": "tops",
+            "tlds": "tops",
+            "clients": "clients",
+            "health": "health",
+            "new": "new",
+        }
         self.query_one("#switch", ContentSwitcher).current = target[view]
+        if view == "new":
+            self.query_one("#new-table", DataTable).focus()
+        elif target[view] == "tops":
+            self.query_one("#tops DataTable", DataTable).focus()
         self.refresh_data()
 
     def action_next_view(self) -> None:
@@ -570,7 +683,7 @@ class BlocktopApp(App[None]):
 
     @on(DataTable.RowSelected)
     def _bt_drill(self, event: DataTable.RowSelected) -> None:
-        if self.view != "domains" or event.data_table.id in {"pulls"}:
+        if self.view not in {"domains", "new"} or event.data_table.id in {"pulls"}:
             return
         key = event.row_key.value or ""
         kind, _, name = key.partition(":")
@@ -597,8 +710,8 @@ class BlocktopApp(App[None]):
 
     def action_export(self) -> None:
         """Write the current view to CSV and JSON under the exports dir."""
-        if self.view not in {"domains", "tlds"}:
-            self.notify("export works in Domains and TLDs views", severity="warning")
+        if self.view not in {"domains", "tlds", "new"}:
+            self.notify("export works in Domains, TLDs and New views", severity="warning")
             return
         out_dir = self.cfg.export_dir
         try:

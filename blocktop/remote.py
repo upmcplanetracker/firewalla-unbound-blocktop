@@ -216,20 +216,42 @@ class Remote:
             f"mv -- {self._path(rotated)} {self._path(self._active)}"
         )
 
-    def log_reopen(self) -> None:
-        """Ask Unbound to reopen its logfile (no reload, cache kept)."""
+    def _control(self, command: str) -> bytes:
+        """Run Firewalla's bundled ``unbound-control`` (needs its own libhiredis)."""
         d = shlex.quote(self.cfg.fw_unbound_dir)
         conf = shlex.quote(f"{self.cfg.fw_unbound_dir}/unbound.conf")
         ctl = shlex.quote(f"{self.cfg.fw_unbound_dir}/unbound-control")
-        out = self._run(f"LD_LIBRARY_PATH={d} {ctl} -c {conf} log_reopen")
+        return self._run(f"LD_LIBRARY_PATH={d} {ctl} -c {conf} {command}")
+
+    def log_reopen(self) -> None:
+        """Ask Unbound to reopen its logfile (no reload, cache kept)."""
+        out = self._control("log_reopen")
         if b"ok" not in out:
             raise RemoteError("reopen", out.decode("utf-8", "replace").strip()[:200])
+
+    def stats(self) -> tuple[int, int]:
+        """``(total.num.queries, total.num.cachehits)`` without resetting the counters."""
+        values = parse_stats(self._control("stats_noreset").decode("utf-8", "replace"))
+        try:
+            return values["total.num.queries"], values["total.num.cachehits"]
+        except KeyError as exc:
+            raise RemoteError("stats", f"missing {exc.args[0]} in stats output") from exc
 
     def delete_rotated(self, name: str) -> None:
         """Delete a blocktop-rotated file. Refuses anything else."""
         if not self.is_rotated(name):
             raise RemoteError("refused", "only rotated block logs may be deleted")
         self._run(f"rm -f -- {self._path(name)}")
+
+
+def parse_stats(text: str) -> dict[str, int]:
+    """Parse ``key=value`` lines from ``unbound-control stats``; non-integers are skipped."""
+    values: dict[str, int] = {}
+    for line in text.splitlines():
+        key, sep, value = line.strip().partition("=")
+        if sep and value.isdigit():
+            values[key] = int(value)
+    return values
 
 
 def local_prefix() -> list[str]:

@@ -196,3 +196,31 @@ README.md  SECURITY.md  LICENSE(MIT)  Dockerfile  compose.yaml  blocktop.contain
 - Remote reads use single-process `dd` (no SIGPIPE ambiguity); hash pipes use `pipefail`.
 - Web UI: no built-in basic auth (textual-serve has none) → loopback bind + reverse proxy; `WEB_BASIC_AUTH_*` dropped.
 - Health = daemon heartbeat (not pull freshness), so a Firewalla outage doesn't restart-loop the container; staleness shown in UI.
+
+## 15. v1.1: query stats, newly blocked, allow helper (2026-12-15)
+Branch `feat/qstats-newly-allow`. Verified on the box: `unbound-control stats_noreset` returns `total.num.queries` / `total.num.cachehits`; `extended-statistics` is off (no rcode counters, not needed). PSL grouping (§7 idea) checked against real data: 0 misgrouped domains → dropped. Parse fixtures for other Unbound versions → dropped.
+
+### 15.1 Block ratio + query rate (`QSTATS_ENABLED=true`)
+- Each pull runs `LD_LIBRARY_PATH=$U $U/unbound-control -c $U/unbound.conf stats_noreset` **before** `find`, so every block logged before the sample is drained by the same pull. Read-only; same ControlMaster session.
+- New `qstats(source, ts, queries, cachehits)` table, one row per pull.
+- Counters are monotonic until Unbound restarts: a sample lower than the previous one is a reset, so that step's delta is the new value (never negative).
+- dnsmasq double-forwards → Unbound's query total is ~2× real. Ratio = **raw** block lines (before dedup) ÷ Unbound queries, so the doubling cancels whatever its exact factor. New `raw_blocks(bucket, n)` minute table counts every block line incl. duplicates. Estimated real queries = Unbound queries × counted ÷ raw.
+- Interval per window = last sample before `since` → newest sample. Column title shows `· N.N% of queries` only when samples cover ≥ 90% of the window; Health shows ratio, cache-hit %, query rate since the first sample, and the last stats error.
+- A stats failure never fails the pull: connectivity errors (`hostkey`, `auth`, `network`, `timeout`) propagate as before; anything else is stored in `meta.qstats_status` and shown in Health.
+
+### 15.2 Newly blocked view (`5`, `NEW_WINDOW_HOURS=24`)
+- New `domains(domain, first_seen, last_seen)` table maintained in the ingest transaction (exactly-once like everything else). Schema v2 migration backfills it from `hits` once.
+- View lists domains whose first block within retention is inside the last `NEW_WINDOW_HOURS`, ranked by blocks in that window, with first-seen time. Footer states the baseline (history length); warns when history < 2× the window, since everything looks new on a fresh DB.
+- Enter → drill-down; `e` exports it; `/` filter applies.
+- Retention prunes `domains` by `last_seen`, so a domain that comes back after falling out of retention counts as new again.
+
+### 15.3 Allow helper (drill-down, `a`)
+- Drill-down shows two copy-ready commands for the domain; `a` copies them (OSC 52). **Display only: blocktop never runs them** (Firewalla stays read-mostly).
+  1. Now, no restart: `unbound-control local_zone <domain>. transparent` (updates an existing zone's type too; lost when Unbound restarts).
+  2. Persistent: idempotent append of `local-zone: "<domain>." transparent` to `ALLOW_FILE` (default `.../unbound_local/00-blocktop-allow.conf`, creates it with `server:`). The more specific zone wins over the blocking parent; for an exact duplicate Unbound keeps the first definition, so the file must sort before the blocklist files (`00-`).
+- Commands are built only for names matching `^[a-z0-9_.-]+$`; anything else shows "no safe command" (names come from the log, i.e. untrusted).
+- Follow-up note for docs: if lists are rebuilt by `firewalla-huge-blocklists`, allows in `ALLOW_FILE` survive (separate file).
+
+### 15.4 Verification
+- Tests: stats parse, reset handling, ratio math (incl. duplicate cancellation), stats failure doesn't fail a pull, connectivity error still does, v1→v2 migration, `domains` maintenance + prune, newly-blocked query, unsafe-name guard, UI smoke for view 5 and drill `a`.
+- Live: `podman exec firewalla-blocktop blocktop` → Health shows `Queries`/`Blocked` lines after the first pull; `5` lists new domains; drill `a` → paste runtime command on the Firewalla, `dig @127.0.0.1 -p 8953 <domain>` resolves.

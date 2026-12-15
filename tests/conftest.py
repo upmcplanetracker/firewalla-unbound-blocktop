@@ -74,6 +74,13 @@ class Env:
             clock=self.clock,
         )
 
+    def set_stats(self, queries: int, cachehits: int) -> None:
+        """What the fake ``unbound-control stats_noreset`` prints next."""
+        (self.unbound_dir / "stats").write_text(
+            f"thread0.num.queries={queries}\ntotal.num.queries={queries}\n"
+            f"total.num.cachehits={cachehits}\ntotal.requestlist.avg=0.5\n"
+        )
+
     def reopen_fails(self) -> None:
         ctl = self.unbound_dir / "unbound-control"
         ctl.write_text("#!/bin/bash\necho 'error: connection refused' >&2\nexit 1\n")
@@ -86,9 +93,12 @@ def _write_fake_unbound(unbound_dir: Path, fw_dir: Path, name: str) -> None:
     ctl = unbound_dir / "unbound-control"
     ctl.write_text(
         "#!/bin/bash\n"
-        '[ "$3" = "log_reopen" ] || { echo "bad args: $*" >&2; exit 2; }\n'
-        f'touch "{fw_dir}/{name}"\n'
-        "echo ok\n"
+        'case "$3" in\n'
+        f'  log_reopen) touch "{fw_dir}/{name}"; echo ok ;;\n'
+        f'  stats_noreset) cat "{unbound_dir}/stats" 2>/dev/null'
+        ' || { echo "error: stats unavailable" >&2; exit 1; } ;;\n'
+        '  *) echo "bad args: $*" >&2; exit 2 ;;\n'
+        "esac\n"
     )
     ctl.chmod(ctl.stat().st_mode | stat.S_IXUSR)
 

@@ -7,10 +7,11 @@ insert ``pull_requests`` rows.
 
 from __future__ import annotations
 
+import itertools
 import os
 import sqlite3
 from collections import Counter
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -20,7 +21,7 @@ from blocktop.attribute import Attributor
 from blocktop.parse import Event
 from blocktop.sites import site_of
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 LIVE_KEEP_SECONDS = 24 * 3600
 DAY = 86400
 
@@ -90,6 +91,26 @@ CREATE TABLE IF NOT EXISTS pull_requests(
     claimed   INTEGER
 );
 CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT NOT NULL);
+-- Every block line per minute incl. dnsmasq duplicates (numerator of the block ratio).
+CREATE TABLE IF NOT EXISTS raw_blocks(
+    bucket  INTEGER PRIMARY KEY,
+    n       INTEGER NOT NULL
+) WITHOUT ROWID;
+-- unbound-control stats_noreset samples, one per pull (monotonic until Unbound restarts).
+CREATE TABLE IF NOT EXISTS qstats(
+    source    TEXT    NOT NULL,
+    ts        INTEGER NOT NULL,
+    queries   INTEGER NOT NULL,
+    cachehits INTEGER NOT NULL,
+    PRIMARY KEY(source, ts)
+) WITHOUT ROWID;
+-- First/last block per domain within retention (Newly blocked view).
+CREATE TABLE IF NOT EXISTS domains(
+    domain     TEXT    PRIMARY KEY,
+    first_seen INTEGER NOT NULL,
+    last_seen  INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS domains_first ON domains(first_seen);
 -- v2 notifications hook: unused in v1
 CREATE TABLE IF NOT EXISTS alerts_sent(key TEXT PRIMARY KEY, last_sent_utc INTEGER NOT NULL);
 """
@@ -130,10 +151,27 @@ def connect_rw(path: Path) -> sqlite3.Connection:
     conn.execute("PRAGMA synchronous=FULL")
     _configure(conn)
     conn.executescript(_SCHEMA)
-    conn.execute(
-        "INSERT OR IGNORE INTO meta(k, v) VALUES('schema_version', ?)", (str(SCHEMA_VERSION),)
-    )
+    _migrate(conn)
     return conn
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    """Bring an existing database up to :data:`SCHEMA_VERSION` (new DBs just get stamped).
+
+    v2 adds ``raw_blocks``, ``qstats`` and ``domains`` (created by the schema script);
+    ``domains`` is backfilled once from ``hits`` so the Newly blocked view has a baseline.
+    """
+    row = conn.execute("SELECT v FROM meta WHERE k='schema_version'").fetchone()
+    version = int(row[0]) if row else 0
+    if version >= SCHEMA_VERSION:
+        return
+    with transaction(conn):
+        if version and version < 2:
+            conn.execute(
+                "INSERT OR IGNORE INTO domains(domain, first_seen, last_seen)"
+                " SELECT domain, MIN(bucket), MAX(bucket) FROM hits GROUP BY domain"
+            )
+        meta_set(conn, schema_version=SCHEMA_VERSION)
 
 
 def connect_ro(path: Path) -> sqlite3.Connection:
@@ -224,23 +262,39 @@ def commit_chunk(
     attributor: Attributor,
     source: str,
     now: int,
+    raw: Mapping[int, int] | None = None,
 ) -> None:
     """Atomically add ``events`` and persist the advanced ``fs`` position.
 
-    Counts, live events and the file offset commit in ONE transaction, so a
-    crash at any point either applies the whole chunk or none of it.
+    Counts, live events, raw per-minute block counts (``raw``: bucket → lines incl.
+    duplicates), domain first/last-seen and the file offset commit in ONE
+    transaction, so a crash at any point either applies the whole chunk or none of it.
     """
     agg: Counter[tuple[int, str, str, str, str, str, str, str]] = Counter()
     daily: Counter[tuple[int, str]] = Counter()
+    seen: dict[str, tuple[int, int]] = {}
     live: list[tuple[int, str, str, str, str, str, str]] = []
     live_floor = now - LIVE_KEEP_SECONDS
     for ev in events:
         lst = attributor.attribute(ev)
         agg[(ev.bucket, ev.domain, ev.zone, ev.qtype, ev.client, lst, ev.action, source)] += 1
         daily[(ev.ts - ev.ts % DAY, ev.domain)] += 1
+        lo, hi = seen.get(ev.domain, (ev.ts, ev.ts))
+        seen[ev.domain] = (min(lo, ev.ts), max(hi, ev.ts))
         if ev.ts >= live_floor:
             live.append((ev.ts, ev.domain, ev.zone, ev.qtype, ev.client, lst, source))
     with transaction(conn):
+        conn.executemany(
+            "INSERT INTO raw_blocks(bucket, n) VALUES(?,?)"
+            " ON CONFLICT DO UPDATE SET n = n + excluded.n",
+            list((raw or {}).items()),
+        )
+        conn.executemany(
+            "INSERT INTO domains(domain, first_seen, last_seen) VALUES(?,?,?)"
+            " ON CONFLICT DO UPDATE SET first_seen = MIN(first_seen, excluded.first_seen),"
+            " last_seen = MAX(last_seen, excluded.last_seen)",
+            [(d, lo, hi) for d, (lo, hi) in seen.items()],
+        )
         conn.executemany(
             "INSERT INTO hits(bucket, domain, zone, qtype, client, list, action, source, n)"
             " VALUES(?,?,?,?,?,?,?,?,?)"
@@ -478,6 +532,9 @@ def prune(conn: sqlite3.Connection, cutoff: int, now: int) -> dict[str, int]:
             ("pulls", "DELETE FROM pulls WHERE started < ?", cutoff),
             ("pull_requests", "DELETE FROM pull_requests WHERE requested < ?", now - 86400),
             ("files", "DELETE FROM files WHERE closed=1 AND last_seen < ?", cutoff),
+            ("raw_blocks", "DELETE FROM raw_blocks WHERE bucket < ?", cutoff),
+            ("qstats", "DELETE FROM qstats WHERE ts < ?", cutoff),
+            ("domains", "DELETE FROM domains WHERE last_seen < ?", cutoff),
         ):
             deleted[name] = conn.execute(sql, (arg,)).rowcount
     return deleted
@@ -495,3 +552,120 @@ def domain_total(conn: sqlite3.Connection, domain: str, since: int) -> int:
         "SELECT COALESCE(SUM(n), 0) FROM hits WHERE domain=? AND bucket >= ?", (domain, since)
     ).fetchone()
     return int(row[0])
+
+
+# ------------------------------------------------------------ query stats
+
+
+def qstats_add(
+    conn: sqlite3.Connection, source: str, ts: int, queries: int, cachehits: int
+) -> None:
+    """Store one ``unbound-control stats_noreset`` sample."""
+    conn.execute(
+        "INSERT OR REPLACE INTO qstats(source, ts, queries, cachehits) VALUES(?,?,?,?)",
+        (source, ts, queries, cachehits),
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class QueryStats:
+    """Unbound query totals over ``[start, end]`` aligned with the block log.
+
+    ``queries`` / ``cachehits`` are what Unbound counted (dnsmasq double-forwards, so
+    roughly 2x real). ``raw_blocks`` counts every block line in the same interval,
+    duplicates included; ``counted`` is the deduplicated block count.
+    """
+
+    start: int
+    end: int
+    queries: int
+    cachehits: int
+    raw_blocks: int
+    counted: int
+
+    @property
+    def span(self) -> int:
+        """Seconds covered."""
+        return self.end - self.start
+
+    @property
+    def block_pct(self) -> float | None:
+        """Share of queries that were blocked (duplication cancels out)."""
+        return 100.0 * self.raw_blocks / self.queries if self.queries else None
+
+    @property
+    def cache_pct(self) -> float | None:
+        """Unbound cache-hit share."""
+        return 100.0 * self.cachehits / self.queries if self.queries else None
+
+    @property
+    def est_queries(self) -> int:
+        """Estimated real client queries: Unbound total scaled by counted/raw blocks."""
+        if self.raw_blocks and self.counted:
+            return round(self.queries * self.counted / self.raw_blocks)
+        return self.queries
+
+    @property
+    def per_minute(self) -> float:
+        """Estimated real queries per minute."""
+        return self.est_queries * 60 / self.span if self.span > 0 else 0.0
+
+
+def _deltas(samples: Sequence[tuple[int, int, int]]) -> tuple[int, int]:
+    """Sum counter increases; a value lower than its predecessor is an Unbound restart."""
+    queries = hits = 0
+    for (_, q0, h0), (_, q1, h1) in itertools.pairwise(samples):
+        queries += q1 - q0 if q1 >= q0 else q1
+        hits += h1 - h0 if h1 >= h0 else h1
+    return queries, hits
+
+
+def query_stats(conn: sqlite3.Connection, since: int, source: str) -> QueryStats | None:
+    """Query totals from the last sample before ``since`` to the newest; ``None`` if < 2."""
+    before = conn.execute(
+        "SELECT ts, queries, cachehits FROM qstats WHERE source=? AND ts < ?"
+        " ORDER BY ts DESC LIMIT 1",
+        (source, since),
+    ).fetchall()
+    inside = conn.execute(
+        "SELECT ts, queries, cachehits FROM qstats WHERE source=? AND ts >= ? ORDER BY ts",
+        (source, since),
+    ).fetchall()
+    samples = [(int(t), int(q), int(h)) for t, q, h in [*before, *inside]]
+    if len(samples) < 2:
+        return None
+    queries, hits = _deltas(samples)
+    start, end = samples[0][0], samples[-1][0]
+    # Minutes (lo, hi]: the sample is taken before the drain, so the end minute's blocks
+    # are already logged; excluding the start minute keeps adjacent intervals disjoint.
+    lo, hi = start - start % 60, end - end % 60
+    raw = conn.execute(
+        "SELECT COALESCE(SUM(n), 0) FROM raw_blocks WHERE bucket > ? AND bucket <= ?", (lo, hi)
+    ).fetchone()[0]
+    counted = conn.execute(
+        "SELECT COALESCE(SUM(n), 0) FROM hits WHERE bucket > ? AND bucket <= ?", (lo, hi)
+    ).fetchone()[0]
+    return QueryStats(start, end, queries, hits, int(raw), int(counted))
+
+
+# ---------------------------------------------------------- newly blocked
+
+
+def newly_blocked(
+    conn: sqlite3.Connection, since: int, limit: int, *, substring: str = ""
+) -> list[tuple[str, int, int]]:
+    """Domains first blocked (within retention) at or after ``since``.
+
+    Returns ``(domain, first_seen, blocks since `since`)``, most-blocked first.
+    """
+    like = f"%{substring.lower()}%" if substring else "%"
+    return [
+        (str(d), int(first), int(n))
+        for d, first, n in conn.execute(
+            "SELECT d.domain, d.first_seen, SUM(h.n) FROM domains d"
+            " JOIN hits h ON h.domain = d.domain AND h.bucket >= ?"
+            " WHERE d.first_seen >= ? AND d.domain LIKE ?"
+            " GROUP BY d.domain ORDER BY 3 DESC, 1 LIMIT ?",
+            (since - since % 60, since, like, limit),
+        )
+    ]

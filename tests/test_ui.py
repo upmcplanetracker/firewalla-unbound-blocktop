@@ -85,3 +85,47 @@ async def test_dashboard_smoke(make_env) -> None:  # type: ignore[no-untyped-def
         await pilot.press("escape")  # leave live
         assert not isinstance(app.screen, LiveScreen)
     assert store.claim_pull_requests(conn, int(env.clock.now)) == "manual"
+
+
+async def test_new_view_stats_and_allow(make_env) -> None:  # type: ignore[no-untyped-def]
+    env = make_env()
+    now = int(time.time())
+    env.set_stats(1000, 100)
+    env.clock.now = now - 7200
+    conn = env.conn()
+    p = env.puller(conn)
+    p.pull()
+    env.append(re.sub(r"^\[1797353\d{3}\]", f"[{now - 30}]", SAMPLE.read_text(), flags=re.M))
+    env.set_stats(1180, 130)
+    env.clock.now = now
+    p.pull()
+
+    app = BlocktopApp(env.cfg)
+    async with app.run_test(size=(160, 40)) as pilot:
+        await pilot.pause()
+        title = str(app.query_one("#c-1h").border_title)
+        assert "% of queries" in title  # 18 raw lines / 180 Unbound queries
+        assert "10.0%" in title
+        await pilot.press("4")
+        await pilot.pause()
+        health = str(app.query_one("#health-summary").render())
+        assert "Blocked:      10.0% of queries" in health
+        await pilot.press("5")
+        await pilot.pause()
+        assert app.view == "new"
+        table = app.query_one("#new-table")
+        assert table.row_count == 3  # every domain is new on a fresh database
+        assert "Not much history" in str(app.query_one("#new-summary").render())
+        await pilot.press("enter")
+        await pilot.pause()
+        assert type(app.screen).__name__ == "DrillScreen"
+        assert "local_zone" in str(app.screen.query_one("#drill-allow").render())
+        copied: list[str] = []
+        app.copy_to_clipboard = copied.append  # type: ignore[method-assign]
+        await pilot.press("a")
+        assert copied and "transparent" in copied[0] and copied[0].count("\n") == 2
+        await pilot.press("escape")
+        await pilot.press("e")  # export the New view
+        await pilot.pause()
+    exports = list(env.cfg.export_dir.glob("blocktop-new-*.json"))
+    assert len(exports) == 1

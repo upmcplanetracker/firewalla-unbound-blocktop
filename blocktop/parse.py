@@ -15,7 +15,8 @@ that prefix are *errors* (garbage / truncated) and are counted, never raised.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from collections import Counter
+from dataclasses import dataclass, field
 from enum import Enum
 
 _PREFIX = re.compile(r"^\[(?P<ts>\d{9,11})\] unbound\[\d+:\d+\] ")
@@ -120,6 +121,10 @@ class ParseResult:
     too_old: int = 0
     errors: int = 0
     error_samples: list[str] | None = None
+    # Every in-retention block line per minute bucket, duplicates included. Unbound's
+    # query counter sees dnsmasq's double-forwarding too, so raw ÷ queries is the
+    # block ratio whatever the duplication factor is.
+    raw_buckets: Counter[int] = field(default_factory=Counter)
 
 
 def parse_chunk(
@@ -153,6 +158,7 @@ def parse_chunk(
         if ev.ts < cutoff_ts:
             result.too_old += 1
             continue
+        result.raw_buckets[ev.bucket] += 1
         if not deduper.keep(ev):
             result.duplicates += 1
             continue
