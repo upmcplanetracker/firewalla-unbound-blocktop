@@ -7,7 +7,7 @@ import csv
 import json
 from collections import Counter
 from datetime import datetime
-from typing import ClassVar
+from typing import ClassVar, cast
 from zoneinfo import ZoneInfo
 
 from rich.text import Text
@@ -15,6 +15,7 @@ from textual import on
 from textual.app import App, ComposeResult
 from textual.binding import Binding, BindingType
 from textual.containers import Grid, Vertical, VerticalScroll
+from textual.content import Content
 from textual.css.query import NoMatches
 from textual.screen import ModalScreen, Screen
 from textual.timer import Timer
@@ -22,6 +23,7 @@ from textual.widgets import ContentSwitcher, DataTable, Footer, Input, Sparkline
 
 from blocktop.allow import allow_commands
 from blocktop.config import Config
+from blocktop.lookup import lookup_chain, lookup_url
 from blocktop.store import UNLISTED, ListFileRow, QueryStats
 from blocktop.ui.data import (
     STATUS_STYLE,
@@ -53,6 +55,34 @@ PCT_MIN_COVERAGE = 0.9  # show a window's block % only if stats cover this much 
 
 
 MAX_ALLOW_SHOWN = 12
+
+
+def lookup_links(template: str, domain: str) -> Content:
+    """Clickable ``Look up:`` links for the domain and each parent up to its site."""
+    parts = ["Look up (click, or o for the first): "]
+    for i, name in enumerate(lookup_chain(domain)):
+        if lookup_url(template, name) is None:
+            continue
+        parts.append(" · " if i else "")
+        parts.append(f"[@click=app.lookup({name!r})][u]{name}[/u][/]")
+    return Content.from_markup("".join(parts))
+
+
+def legend_text() -> Text:
+    """One-line key to the symbols in the Domains / TLDs columns (details: ``?``)."""
+    t = Text(" ")
+    for sym, style, meaning in (
+        ("▲", "red", "≥25% more than the previous period"),
+        ("▼", "green", "≥20% fewer"),
+        ("★", "cyan", "new (none before)"),
+        ("▸ ▾", "", "site closed / open"),
+        ("+N", "", "more subdomains"),
+    ):
+        t.append(sym, style=f"bold {style}".strip())
+        t.append(f" {meaning}  ·  ", style="dim")
+    t.append("? ", style="bold")
+    t.append("all keys and symbols", style="dim")
+    return t
 
 
 def view_bar(active: str, key_color: str) -> Text:
@@ -164,8 +194,24 @@ class HelpScreen(ModalScreen[None]):
              (drill-down: a copies the allow commands)
   p          Pause / resume auto-refresh
   e          Export current view (CSV + JSON)
+  o          Look up the highlighted site/domain (LOOKUP_URL, default Cisco
+             Talos): new browser tab in the web UI, link copied in a terminal.
+             The drill-down has a clickable link for each level
   ?          This help
   q          Quit
+
+[b]Symbols (Domains / TLDs)[/b]
+  [red]▲[/]          At least 25% more blocks than the previous period of the same
+             length (Last hour: the hour before)
+  [green]▼[/]          At least 20% fewer than the previous period
+  [cyan]★[/]          New: no blocks in the previous period
+             No mark: about the same. Marks appear only once the database
+             holds that whole previous period
+  ▸ / ▾      Site with subdomains, closed / open (Enter toggles, x all)
+  +N         N more subdomains inside the site
+  ├─ └─      Subdomain rows of an open site; (apex) = the site itself
+  …name      Name shortened to fit the column
+  partial    Footer: less history than the window covers
 
 [b]Live window[/b]
   f          Follow: pull every LIVE_POLL_SECONDS (auto-stops)
@@ -174,7 +220,8 @@ class HelpScreen(ModalScreen[None]):
 
     def compose(self) -> ComposeResult:
         """Help body."""
-        yield Static(self.TEXT, id="help-body")
+        with VerticalScroll(id="help-body"):  # scrolls on short terminals
+            yield Static(self.TEXT)
 
 
 class DrillScreen(ModalScreen[None]):
@@ -183,6 +230,7 @@ class DrillScreen(ModalScreen[None]):
     BINDINGS: ClassVar[list[BindingType]] = [
         Binding("escape,q", "dismiss", "Close"),
         Binding("a", "copy_allow", "Copy allow commands"),
+        Binding("o", "lookup_domain", "Look up"),
     ]
 
     def __init__(self, reader: Reader, domain: str) -> None:
@@ -215,6 +263,8 @@ class DrillScreen(ModalScreen[None]):
             if cfg.lists_enabled:
                 yield Static(self._bt_lists_text([z for z, _n in d.zones[:4]]), id="drill-lists")
             yield Static("Query types: " + ", ".join(f"{q} {n}" for q, n in d.qtypes[:8]))
+            if cfg.lookup_url:
+                yield Static(lookup_links(cfg.lookup_url, self.domain), id="drill-lookup")
             yield Static(self._bt_allow_text(), id="drill-allow")
 
     def _bt_lists_text(self, zones: list[str]) -> Text:
@@ -255,6 +305,10 @@ class DrillScreen(ModalScreen[None]):
         t.append(persistent, style="green")
         t.append("\n[a] copy both", style="dim")
         return t
+
+    def action_lookup_domain(self) -> None:
+        """Open the reputation lookup for this domain (``o``)."""
+        cast("BlocktopApp", self.app).action_lookup(self.domain)
 
     def action_copy_allow(self) -> None:
         """Copy both allow commands to the clipboard (OSC 52)."""
@@ -393,6 +447,7 @@ class BlocktopApp(App[None]):
     CSS = """
     #status { height: auto; padding: 0 0; }
     #filter { display: none; }
+    #legend { height: 1; color: $text-muted; }
     #switch { height: 1fr; }
     #tops { grid-size: 4; grid-gutter: 0 1; height: 1fr; }
     .col { border: round $primary; height: 1fr; }
@@ -400,6 +455,7 @@ class BlocktopApp(App[None]):
     #health, #clients, #new, #lists { height: 1fr; }
     #lists-table { height: 1fr; }
     #new-table { height: 1fr; }
+    #help-body { max-height: 90%; }
     #drill, #help-body { width: 90; height: auto; border: thick $accent; padding: 1 2;
                          background: $surface; }
     DrillScreen, HelpScreen { align: center middle; }
@@ -423,6 +479,7 @@ class BlocktopApp(App[None]):
         Binding("5", "view('new')", "New", show=False),
         Binding("6", "view('lists')", "Lists", show=False),
         Binding("t", "tags", "List tags", show=False),
+        Binding("o", "lookup_row", "Look up"),
         Binding("tab", "next_view", "Next view", show=False),
         Binding("escape", "clear_filter", "Clear", show=False),
     ]
@@ -451,6 +508,7 @@ class BlocktopApp(App[None]):
         """Dashboard layout."""
         yield Static(id="status")
         yield Static(id="views")
+        yield Static(legend_text(), id="legend")
         yield Input(placeholder="filter domains (substring)…", id="filter")
         with ContentSwitcher(initial="tops", id="switch"):
             with Grid(id="tops"):
@@ -531,6 +589,7 @@ class BlocktopApp(App[None]):
         if self.filter:
             views.append(f"  filter: {self.filter}", style="cyan")
         self.query_one("#views", Static).update(views)
+        self.query_one("#legend", Static).display = self.view in {"domains", "tlds"}
         if self.view in {"domains", "tlds"}:
             self._bt_refresh_tops()
         elif self.view == "health":
@@ -926,6 +985,29 @@ class BlocktopApp(App[None]):
         self._bt_all_open = not self._bt_all_open
         self._bt_flipped.clear()
         self.refresh_data()
+
+    def action_lookup(self, domain: str) -> None:
+        """Open ``LOOKUP_URL`` for ``domain``: new browser tab in the web UI; in a terminal the
+        link is copied (OSC 52) and shown, since the container has no browser."""
+        url = lookup_url(self.cfg.lookup_url, domain)
+        if url is None:
+            self.notify("lookups are off (LOOKUP_URL) or the name is unusual", severity="warning")
+            return
+        if self.is_web:
+            self.open_url(url, new_tab=True)
+            return
+        self.copy_to_clipboard(url)
+        self.notify(f"link copied: {url}", timeout=8)
+
+    def action_lookup_row(self) -> None:
+        """``o``: look up the highlighted site or domain in the focused table."""
+        table = self.focused if isinstance(self.focused, DataTable) else None
+        key = self._bt_cursor_key(table) if table is not None else None
+        kind, _, name = (key or "").partition(":")
+        if kind in {"s", "d"} and name:
+            self.action_lookup(name)
+        else:
+            self.notify("highlight a site or domain first", severity="warning")
 
     def action_tags(self) -> None:
         """Toggle blocklist tags on rows of the flat Domains view."""
