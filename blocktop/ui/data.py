@@ -241,12 +241,18 @@ class Reader:
     def qstats(self, since: int) -> store.QueryStats | None:
         """Unbound query totals aligned with the block log, from the sample before ``since``."""
         conn = self.conn()
-        return store.query_stats(conn, since, self.cfg.source) if conn else None
+        try:
+            return store.query_stats(conn, since, self.cfg.source) if conn else None
+        except sqlite3.OperationalError:  # DB not migrated yet (daemon starting)
+            return None
 
     def counts_between(self, start: int, end: int, view: str) -> Counter[str]:
         """Previous-period counts for trend arrows (``domain``/``site``/``tld``)."""
         conn = self.conn()
-        return store.counts_between(conn, start, end, view) if conn else Counter()
+        try:
+            return store.counts_between(conn, start, end, view) if conn else Counter()
+        except sqlite3.OperationalError:  # DB not migrated yet (daemon starting)
+            return Counter()
 
     def allow_list(self) -> list[str]:
         """Names in ``ALLOW_FILE`` as of the last pull."""
@@ -261,22 +267,34 @@ class Reader:
     def lists_top(self, since: int) -> list[store.ListCount]:
         """Blocks per owning blocklist in a window."""
         conn = self.conn()
-        return store.lists_top(conn, since) if conn else []
+        try:
+            return store.lists_top(conn, since) if conn else []
+        except sqlite3.OperationalError:  # DB not migrated yet (daemon starting)
+            return []
 
     def lists_all(self) -> list[store.ListFileRow]:
         """Indexed blocklists (current first)."""
         conn = self.conn()
-        return store.lists_all(conn) if conn else []
+        try:
+            return store.lists_all(conn) if conn else []
+        except sqlite3.OperationalError:  # DB not migrated yet (daemon starting)
+            return []
 
     def zone_lists(self, zones: list[str]) -> dict[str, list[tuple[str, bool, bool]]]:
         """Lists containing each zone (owner first)."""
         conn = self.conn()
-        return store.zone_lists(conn, zones) if conn else {}
+        try:
+            return store.zone_lists(conn, zones) if conn else {}
+        except sqlite3.OperationalError:  # DB not migrated yet (daemon starting)
+            return {}
 
     def owner_names(self, domains: list[str]) -> dict[str, str]:
         """Owning list name per domain."""
         conn = self.conn()
-        return store.owner_names(conn, domains) if conn else {}
+        try:
+            return store.owner_names(conn, domains) if conn else {}
+        except sqlite3.OperationalError:  # DB not migrated yet (daemon starting)
+            return {}
 
     def history_start(self) -> int | None:
         """Earliest minute bucket held (how much baseline there is)."""

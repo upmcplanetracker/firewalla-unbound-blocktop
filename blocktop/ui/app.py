@@ -55,6 +55,22 @@ PCT_MIN_COVERAGE = 0.9  # show a window's block % only if stats cover this much 
 MAX_ALLOW_SHOWN = 12
 
 
+def view_bar(active: str, key_color: str) -> Text:
+    """Menu-style view selector: `1 Domains │ 2 Clients │ …`, keys coloured like the footer.
+
+    The active view is shown in reverse video; the others in the normal colour.
+    """
+    bar_text = Text()
+    for i, (key, label) in enumerate(VIEWS.items()):
+        if i:
+            bar_text.append(" │ ", style="dim")
+        number, _, name = label.partition(" ")
+        on = key == active
+        bar_text.append(f" {number}", style=f"bold {key_color}" + (" reverse" if on else ""))
+        bar_text.append(f" {name} ", style="bold reverse" if on else "")
+    return bar_text
+
+
 def store_unlisted() -> str:
     """Label for blocks whose zone is in no indexed list."""
     return UNLISTED
@@ -509,9 +525,7 @@ class BlocktopApp(App[None]):
     def refresh_data(self) -> None:
         """Reload whichever view is active."""
         self._bt_tick_header()
-        views = Text()
-        for key, label in VIEWS.items():
-            views.append(f" {label} ", style="reverse" if key == self.view else "dim")
+        views = view_bar(self.view, self._bt_key_color())
         if self.paused:
             views.append("  PAUSED", style="bold yellow")
         if self.filter:
@@ -525,6 +539,13 @@ class BlocktopApp(App[None]):
             self._bt_refresh_new()
         elif self.view == "lists":
             self._bt_refresh_lists()
+
+    def _bt_key_color(self) -> str:
+        """The footer's key colour (theme-dependent), so `1`…`6` match `r`, `q` …."""
+        try:
+            return self.get_css_variables().get("footer-key-foreground", "") or "#FFA62B"
+        except Exception:  # cosmetic only: never break the header
+            return "#FFA62B"
 
     def _bt_is_open(self, site: str) -> bool:
         return self._bt_all_open != (site in self._bt_flipped)
