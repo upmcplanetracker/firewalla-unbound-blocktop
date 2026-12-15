@@ -1,0 +1,55 @@
+# blocktop: rootless Podman Quadlet.
+# Install:  cp blocktop.container ~/.config/containers/systemd/
+#           mkdir -p ~/firewalla-logs ~/.config/blocktop
+#           cp .env.example ~/.config/blocktop/blocktop.env   (edit it)
+#           cp <key> ~/.config/blocktop/fw_ssh_key && chmod 600 ~/.config/blocktop/fw_ssh_key
+#           ssh-keyscan -t ed25519 <firewalla-ip> > ~/.config/blocktop/known_hosts  (verify!)
+#           systemctl --user daemon-reload && systemctl --user start blocktop
+# TUI:      podman exec -it blocktop blocktop
+
+[Unit]
+Description=blocktop - Firewalla Unbound block dashboard
+Wants=network-online.target
+After=network-online.target
+
+[Container]
+Image=ghcr.io/upmcplanetracker/firewalla-unbound-blocktop:latest
+ContainerName=blocktop
+AutoUpdate=registry
+
+# Run as 1000:1000; keep-id maps it to your host UID/GID so bind mounts stay writable.
+User=1000
+Group=1000
+UserNS=keep-id:uid=1000,gid=1000
+
+ReadOnly=true
+Tmpfs=/tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777
+DropCapability=ALL
+NoNewPrivileges=true
+PodmanArgs=--pids-limit=256 --memory=256m
+
+EnvironmentFile=%h/.config/blocktop/blocktop.env
+Environment=FW_SSH_KEY=/run/secrets/fw_ssh_key
+Environment=FW_KNOWN_HOSTS=/run/secrets/fw_known_hosts
+Environment=LOG_DIR=/data/logs
+Environment=DB_PATH=/data/db/blocktop.db
+
+Volume=%h/firewalla-logs:/data/logs
+Volume=blocktop-db:/data/db
+Volume=%h/.config/blocktop/fw_ssh_key:/run/secrets/fw_ssh_key:ro
+Volume=%h/.config/blocktop/known_hosts:/run/secrets/fw_known_hosts:ro
+
+HealthCmd=blocktop healthcheck
+HealthInterval=30s
+HealthStartPeriod=30s
+HealthOnFailure=kill
+
+# Optional web UI (set WEB_ENABLED=true, WEB_BIND=0.0.0.0:8080 in the env file):
+# PublishPort=127.0.0.1:8080:8080
+
+[Service]
+Restart=always
+TimeoutStartSec=300
+
+[Install]
+WantedBy=default.target

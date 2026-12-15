@@ -1,0 +1,394 @@
+"""Incremental pull, mirror, ingest and remote log lifecycle.
+
+Per remote inode we track ``offset`` (bytes ingested) and a head hash that
+detects inode reuse. Each chunk: read bytes over SSH → keep complete lines →
+append to the local mirror (fsync) → parse → commit counts + offset + committed
+mirror length in one SQLite transaction. On restart the mirror is truncated to
+its committed length, so a crash between the append and the commit is replayed
+exactly once.
+
+Remote lifecycle (the only remote writes): rename active → ``log_reopen`` →
+drain the rotated file → compare remote vs mirror sha256 → delete remote copy.
+If ``log_reopen`` fails the rename is undone, so Unbound never keeps writing
+to an orphaned name.
+"""
+
+from __future__ import annotations
+
+import errno
+import fcntl
+import hashlib
+import logging
+import os
+import shutil
+import sqlite3
+import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from blocktop import store
+from blocktop.attribute import Attributor
+from blocktop.config import Config
+from blocktop.parse import Deduper, parse_chunk
+from blocktop.remote import Remote, RemoteError, RemoteFile, mirror_file_name
+from blocktop.store import FileState
+
+log = logging.getLogger(__name__)
+
+HEAD_BYTES = 256
+MAX_ERROR_SAMPLES_LOGGED = 5
+
+
+class PullBusyError(Exception):
+    """Another pull holds the lock."""
+
+
+class DiskLowError(Exception):
+    """Local free space below ``MIN_FREE_MB``."""
+
+
+@dataclass(slots=True)
+class PullStats:
+    """Counters for one pull."""
+
+    bytes: int = 0
+    lines: int = 0
+    blocks: int = 0
+    duplicates: int = 0
+    parse_errors: int = 0
+    rotated: int = 0
+    warnings: list[str] = field(default_factory=list)
+
+
+@contextmanager
+def pull_lock(path: Path) -> Iterator[None]:
+    """Non-blocking exclusive advisory lock; raises :class:`PullBusyError`."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            if exc.errno in (errno.EAGAIN, errno.EACCES):
+                raise PullBusyError("pull already running") from exc
+            raise
+        yield
+    finally:
+        os.close(fd)
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        while chunk := fh.read(1 << 20):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _encode_head(length: int, digest: str) -> str:
+    return f"{length}:{digest}"
+
+
+def _decode_head(value: str) -> tuple[int, str]:
+    length, _, digest = value.partition(":")
+    return (int(length) if length.isdigit() else 0), digest
+
+
+def reconcile_mirrors(conn: sqlite3.Connection) -> list[str]:
+    """Truncate mirrors to their committed length (crash recovery).
+
+    Returns warnings for mirrors that are shorter than committed (deleted or
+    damaged by hand); those files can no longer be verified before deletion.
+    """
+    warnings: list[str] = []
+    for fs in store.file_states(conn):
+        path = Path(fs.mirror_path)
+        if not path.exists():
+            if fs.mirror_size:
+                warnings.append(f"mirror missing: {path.name}")
+            continue
+        actual = path.stat().st_size
+        if actual > fs.mirror_size:
+            with path.open("r+b") as fh:
+                fh.truncate(fs.mirror_size)
+                fh.flush()
+                os.fsync(fh.fileno())
+            log.info("truncated %s from %d to committed %d", path.name, actual, fs.mirror_size)
+        elif actual < fs.mirror_size:
+            warnings.append(f"mirror shorter than committed: {path.name}")
+    return warnings
+
+
+class Puller:
+    """Runs pulls. One instance per daemon; keeps the deduper warm across pulls."""
+
+    def __init__(
+        self,
+        cfg: Config,
+        conn: sqlite3.Connection,
+        remote: Remote,
+        attributor: Attributor,
+        clock: Callable[[], float] = time.time,
+    ) -> None:
+        self.cfg = cfg
+        self.conn = conn
+        self.remote = remote
+        self.attributor = attributor
+        self.clock = clock
+        self.deduper = Deduper(cfg.dedup_seconds)
+        cfg.log_dir.mkdir(parents=True, exist_ok=True)
+        cfg.run_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+
+    # --------------------------------------------------------------- guards
+
+    def _now(self) -> int:
+        return int(self.clock())
+
+    def check_disk(self) -> None:
+        """Raise :class:`DiskLowError` if the mirror volume is nearly full."""
+        free_mb = shutil.disk_usage(self.cfg.log_dir).free // (1024 * 1024)
+        if free_mb < self.cfg.min_free_mb:
+            raise DiskLowError(f"{free_mb} MB free < MIN_FREE_MB={self.cfg.min_free_mb}")
+
+    def _check_deadline(self, deadline: float) -> None:
+        if self.clock() > deadline:
+            raise RemoteError("timeout", f"pull exceeded {self.cfg.pull_timeout_seconds}s")
+
+    # ----------------------------------------------------------------- pull
+
+    def pull(self, deadline: float | None = None) -> PullStats:
+        """One full pull cycle under the pull lock: drain, finalise rotated, rotate if due."""
+        with pull_lock(self.cfg.lock_path):
+            return self._pull(deadline)
+
+    def _pull(self, deadline: float | None) -> PullStats:
+        stats = PullStats()
+        now = self._now()
+        deadline = deadline or (self.clock() + self.cfg.pull_timeout_seconds)
+        self.check_disk()
+        first_run = store.meta_get(self.conn, "initialized") is None
+
+        remote_files = self.remote.list_files()
+        self._sync(remote_files, stats, now, deadline, first_run)
+
+        if self.cfg.remote_delete:
+            self._maybe_rotate(remote_files, stats, deadline)
+
+        if first_run:
+            store.meta_set(self.conn, initialized=now, last_rotate=now)
+        return stats
+
+    def _sync(
+        self,
+        remote_files: list[RemoteFile],
+        stats: PullStats,
+        now: int,
+        deadline: float,
+        first_run: bool,
+    ) -> None:
+        states = {fs.inode: fs for fs in store.file_states(self.conn)}
+        # Rotated (oldest first) before active, so events ingest in time order.
+        ordered = sorted(remote_files, key=lambda f: (f.name == self.cfg.fw_log_name, f.name))
+        present = set()
+        for rf in ordered:
+            present.add(rf.inode)
+            fs = self._state_for(rf, states.get(rf.inode), now, first_run, stats)
+            final = self.remote.is_rotated(rf.name)
+            self._drain(fs, rf.size, final, stats, deadline)
+            if final and self.cfg.remote_delete:
+                self._finalise_rotated(fs, rf, stats)
+        for inode, fs in states.items():
+            if inode not in present:
+                if fs.offset < fs.size:
+                    stats.warnings.append(
+                        f"{fs.name} vanished remotely with {fs.size - fs.offset} bytes unread"
+                    )
+                fs.closed = True
+                with store.transaction(self.conn):
+                    store.file_upsert(self.conn, fs)
+
+    def _new_state(self, rf: RemoteFile, start: int, now: int) -> FileState:
+        mirror = self.cfg.log_dir / mirror_file_name(rf.inode, now)
+        return FileState(
+            inode=rf.inode,
+            name=rf.name,
+            size=rf.size,
+            offset=start,
+            head_sha=_encode_head(0, ""),
+            mirror_path=str(mirror),
+            mirror_start=start,
+            mirror_size=0,
+            first_seen=now,
+            last_seen=now,
+        )
+
+    def _state_for(
+        self,
+        rf: RemoteFile,
+        fs: FileState | None,
+        now: int,
+        first_run: bool,
+        stats: PullStats,
+    ) -> FileState:
+        if fs is None:
+            start = 0 if (self.cfg.backfill_on_first_run or not first_run) else rf.size
+            if start:
+                log.info("BACKFILL_ON_FIRST_RUN=false: skipping %d existing bytes", start)
+            return self._new_state(rf, start, now)
+        head_len, head_digest = _decode_head(fs.head_sha)
+        replaced = False
+        if rf.size < fs.offset:
+            stats.warnings.append(f"{rf.name} truncated ({rf.size} < {fs.offset}); restarting")
+            replaced = True
+        elif head_len and self.remote.head_sha(rf.name, head_len) != head_digest:
+            stats.warnings.append(f"{rf.name} inode reused with new content; restarting")
+            replaced = True
+        if replaced:
+            # Keep the old mirror on disk (retention prunes it); new mirror for new content.
+            return self._new_state(rf, 0, now)
+        fs.name = rf.name
+        return fs
+
+    # ---------------------------------------------------------------- drain
+
+    def _drain(
+        self, fs: FileState, size: int, final: bool, stats: PullStats, deadline: float
+    ) -> None:
+        """Ingest ``[fs.offset, size)``; ``final`` consumes a trailing partial line too."""
+        cutoff = self._now() - self.cfg.days_keep_data * 86400
+        tmp = self.cfg.run_dir / "chunk.tmp"
+        while fs.offset < size:
+            self._check_deadline(deadline)
+            self.check_disk()
+            length = min(self.cfg.chunk_bytes, size - fs.offset)
+            with tmp.open("wb") as fh:
+                self.remote.read(fs.name, fs.offset, length, fh)
+            data = tmp.read_bytes()
+            if not data:
+                break
+            end_of_file = fs.offset + len(data) >= size
+            if final and end_of_file:
+                complete = data
+            else:
+                cut = data.rfind(b"\n")
+                if cut < 0:
+                    if len(data) < self.cfg.chunk_bytes:
+                        break  # partial line: wait for the rest
+                    complete = data  # pathological line longer than a chunk: count as garbage
+                else:
+                    complete = data[: cut + 1]
+            self._commit(fs, complete, size, cutoff, stats)
+            if end_of_file:
+                break  # any leftover is a partial line Unbound is still writing
+        tmp.unlink(missing_ok=True)
+        if fs.offset >= size or fs.size != size:
+            fs.size = size
+            with store.transaction(self.conn):
+                store.file_upsert(self.conn, fs)
+
+    def _append_mirror(self, fs: FileState, data: bytes) -> None:
+        path = Path(fs.mirror_path)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT, 0o600)
+        try:
+            os.ftruncate(fd, fs.mirror_size)  # drop any uncommitted tail
+            os.lseek(fd, fs.mirror_size, os.SEEK_SET)
+            view = memoryview(data)
+            while view:
+                written = os.write(fd, view)
+                view = view[written:]
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+    def _commit(
+        self, fs: FileState, complete: bytes, size: int, cutoff: int, stats: PullStats
+    ) -> None:
+        self._append_mirror(fs, complete)
+        result = parse_chunk(
+            complete, self.cfg.block_actions, self.deduper, cutoff, MAX_ERROR_SAMPLES_LOGGED
+        )
+        if result.errors:
+            for sample in result.error_samples or []:
+                log.warning("unparsed line: %r", sample)
+        fs.offset += len(complete)
+        fs.mirror_size += len(complete)
+        fs.size = size
+        fs.last_seen = self._now()
+        head_len, _ = _decode_head(fs.head_sha)
+        if head_len < HEAD_BYTES and fs.offset > head_len:
+            new_len = min(HEAD_BYTES, fs.offset)
+            if fs.mirror_start == 0:
+                with Path(fs.mirror_path).open("rb") as fh:
+                    digest = hashlib.sha256(fh.read(new_len)).hexdigest()
+            else:
+                digest = self.remote.head_sha(fs.name, new_len)
+            fs.head_sha = _encode_head(new_len, digest)
+        store.commit_chunk(
+            self.conn,
+            fs,
+            events=result.events,
+            attributor=self.attributor,
+            source=self.cfg.source,
+            now=self._now(),
+        )
+        stats.bytes += len(complete)
+        stats.lines += result.lines
+        stats.blocks += result.blocks
+        stats.duplicates += result.duplicates
+        stats.parse_errors += result.errors
+
+    # -------------------------------------------------------------- lifecycle
+
+    def _finalise_rotated(self, fs: FileState, rf: RemoteFile, stats: PullStats) -> None:
+        """Verify a fully drained rotated file against the mirror, then delete it."""
+        if fs.offset < rf.size:
+            stats.warnings.append(f"{rf.name} not fully drained; kept on Firewalla")
+            return
+        mirror = Path(fs.mirror_path)
+        remote_sha = self.remote.range_sha(rf.name, fs.mirror_start)
+        local_sha = _sha256_file(mirror) if mirror.exists() else ""
+        if remote_sha != local_sha:
+            stats.warnings.append(f"{rf.name} checksum mismatch; kept on Firewalla")
+            store.meta_set(self.conn, rotation_status=f"verify failed: {rf.name}")
+            return
+        self.remote.delete_rotated(rf.name)
+        fs.closed = True
+        with store.transaction(self.conn):
+            store.file_upsert(self.conn, fs)
+        log.info("verified and deleted %s (%d bytes)", rf.name, rf.size)
+
+    def _maybe_rotate(
+        self, remote_files: list[RemoteFile], stats: PullStats, deadline: float
+    ) -> None:
+        active = next((f for f in remote_files if f.name == self.cfg.fw_log_name), None)
+        if active is None:
+            stats.warnings.append(f"{self.cfg.fw_log_name} not found on Firewalla")
+            return
+        now = self._now()
+        last = int(store.meta_get(self.conn, "last_rotate", str(now)) or now)
+        too_big = active.size > self.cfg.remote_max_mb * 1024 * 1024
+        due = now - last >= self.cfg.remote_rotate_hours * 3600
+        if not (due or too_big) or active.size == 0:
+            return
+        rotated = self.remote.rename_active(now)
+        try:
+            self.remote.log_reopen()
+        except RemoteError as exc:
+            self.remote.restore_active(rotated)
+            store.meta_set(self.conn, rotation_status=f"disabled: log_reopen failed ({exc.kind})")
+            stats.warnings.append(f"rotation undone: {exc}")
+            return
+        store.meta_set(self.conn, last_rotate=now, rotation_status="ok")
+        stats.rotated += 1
+        # Drain + verify + delete the just-rotated file (same inode, final size now fixed).
+        after = {f.name: f for f in self.remote.list_files()}
+        rf = after.get(rotated)
+        if rf is None:
+            stats.warnings.append(f"{rotated} missing right after rotation")
+            return
+        fs = next(s for s in store.file_states(self.conn) if s.inode == rf.inode)
+        fs.name = rf.name
+        self._drain(fs, rf.size, True, stats, deadline)
+        self._finalise_rotated(fs, rf, stats)

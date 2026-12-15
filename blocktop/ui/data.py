@@ -1,0 +1,185 @@
+"""UI-side data access: read-only queries plus pull-request inserts."""
+
+from __future__ import annotations
+
+import sqlite3
+import time
+from dataclasses import dataclass
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+from blocktop import store
+from blocktop.config import Config
+from blocktop.windows import Window, human_span, windows
+
+STATUS_STYLE = {
+    "ok": "green",
+    "pulling": "yellow",
+    "retrying": "yellow",
+    "starting": "yellow",
+    "failed": "red",
+    "disk-low": "red",
+    "breaker-open": "bold red",
+}
+
+
+def fmt_local(ts: int | None, tz: ZoneInfo, pattern: str = "%Y-%m-%d %H:%M %Z") -> str:
+    """Format epoch seconds in the display time zone."""
+    if not ts:
+        return "never"
+    return datetime.fromtimestamp(ts, tz).strftime(pattern)
+
+
+def ago(ts: int | None, now: int) -> str:
+    """``23m ago`` style relative time."""
+    if not ts:
+        return "never"
+    delta = now - ts
+    return "just now" if delta < 5 else f"{human_span(delta) if delta >= 60 else f'{delta}s'} ago"
+
+
+def bar(n: int, peak: int, width: int = 12) -> str:
+    """Unicode bar scaled to ``peak`` with 1/8 resolution."""
+    if peak <= 0 or n <= 0:
+        return ""
+    eighths = max(1, round(n / peak * width * 8))
+    full, rem = divmod(eighths, 8)
+    return "█" * full + ("▏▎▍▌▋▊▉"[rem - 1] if rem else "")
+
+
+def truncate(text: str, width: int) -> str:
+    """Left-truncate long names (keeps the registrable end visible)."""
+    return text if len(text) <= width else "…" + text[-(width - 1) :]
+
+
+def collapse(
+    rows: list[tuple[int, str, str, str, str]],
+) -> list[tuple[int, str, str, str, int]]:
+    """Collapse consecutive identical (domain, qtype) events into ``(…, count)``.
+
+    Input is newest-first; the kept timestamp is the newest of each run.
+    """
+    out: list[tuple[int, str, str, str, int]] = []
+    for ts, domain, zone, qtype, _client in rows:
+        if out and out[-1][1] == domain and out[-1][3] == qtype:
+            last = out[-1]
+            out[-1] = (last[0], last[1], last[2], last[3], last[4] + 1)
+        else:
+            out.append((ts, domain, zone, qtype, 1))
+    return out
+
+
+@dataclass(frozen=True, slots=True)
+class Status:
+    """Header status snapshot."""
+
+    status: str
+    last_attempt: int | None
+    last_success: int | None
+    next_pull: int | None
+    last_error: str | None
+    failures: int
+    newest_event: int | None
+    rotation: str | None
+    warnings: str | None
+    stale: bool
+
+
+class Reader:
+    """Lazily (re)opens the DB read-only; tolerates the daemon not having run yet."""
+
+    def __init__(self, cfg: Config) -> None:
+        self.cfg = cfg
+        self._conn: sqlite3.Connection | None = None
+
+    def conn(self) -> sqlite3.Connection | None:
+        """Read-only connection, or ``None`` until the DB exists."""
+        if self._conn is None and self.cfg.db_path.exists():
+            try:
+                self._conn = store.connect_ro(self.cfg.db_path)
+            except sqlite3.Error:
+                self._conn = None
+        return self._conn
+
+    @staticmethod
+    def now() -> int:
+        """Current epoch seconds."""
+        return int(time.time())
+
+    def status(self) -> Status:
+        """Daemon status from ``meta``."""
+        conn = self.conn()
+        meta = store.meta_all(conn) if conn else {}
+
+        def num(key: str) -> int | None:
+            value = meta.get(key)
+            return int(value) if value and value.isdigit() else None
+
+        last_success = num("last_success")
+        stale_after = 2 * self.cfg.pull_interval_minutes * 60
+        stale = last_success is None or self.now() - last_success > stale_after
+        return Status(
+            status=meta.get("status", "no daemon"),
+            last_attempt=num("last_attempt"),
+            last_success=last_success,
+            next_pull=num("next_pull"),
+            last_error=meta.get("last_error"),
+            failures=num("consecutive_failures") or 0,
+            newest_event=num("newest_event_ts"),
+            rotation=meta.get("rotation_status"),
+            warnings=meta.get("last_warnings"),
+            stale=stale,
+        )
+
+    def windows(self) -> list[Window]:
+        """Retention-clamped windows with coverage footers."""
+        conn = self.conn()
+        oldest = store.oldest_bucket(conn) if conn else None
+        return windows(self.now(), self.cfg.days_keep_data, self.cfg.tz, oldest, self.cfg.week_mode)
+
+    def top(self, since: int, view: str, substring: str) -> list[tuple[str, int]]:
+        """Top-N rows for a window."""
+        conn = self.conn()
+        if conn is None:
+            return []
+        return store.top(conn, since, self.cfg.top_n, view=view, substring=substring)
+
+    def total(self, since: int) -> int:
+        """Total blocks in a window."""
+        conn = self.conn()
+        return store.total(conn, since) if conn else 0
+
+    def domain_total(self, domain: str, since: int) -> int:
+        """Blocks for one domain in a window."""
+        conn = self.conn()
+        return store.domain_total(conn, domain, since) if conn else 0
+
+    def live(self, substring: str) -> list[tuple[int, str, str, str, str]]:
+        """Events within the live window."""
+        conn = self.conn()
+        if conn is None:
+            return []
+        since = self.now() - self.cfg.live_window_minutes * 60
+        return store.live(conn, since, substring)
+
+    def drill(self, domain: str) -> store.Drill | None:
+        """Drill-down for one domain."""
+        conn = self.conn()
+        return store.drilldown(conn, domain, self.now()) if conn else None
+
+    def pulls(self) -> list[tuple[object, ...]]:
+        """Recent pull history."""
+        conn = self.conn()
+        return store.recent_pulls(conn) if conn else []
+
+    def request_pull(self, kind: str) -> bool:
+        """Queue an on-demand pull. Uses its own short-lived writable connection."""
+        if not self.cfg.db_path.exists():
+            return False
+        conn = sqlite3.connect(self.cfg.db_path, isolation_level=None, timeout=5.0)
+        try:
+            conn.execute("PRAGMA busy_timeout=5000")
+            store.request_pull(conn, kind, self.now())
+        finally:
+            conn.close()
+        return True

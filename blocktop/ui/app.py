@@ -1,0 +1,505 @@
+"""Textual dashboard: htop-style top-N columns, health, drill-down, live window."""
+
+from __future__ import annotations
+
+import csv
+import json
+from datetime import datetime
+from typing import ClassVar
+
+from rich.text import Text
+from textual import on
+from textual.app import App, ComposeResult
+from textual.binding import Binding, BindingType
+from textual.containers import Grid, Vertical, VerticalScroll
+from textual.screen import ModalScreen, Screen
+from textual.widgets import ContentSwitcher, DataTable, Footer, Input, Sparkline, Static
+
+from blocktop.config import Config
+from blocktop.ui.data import STATUS_STYLE, Reader, ago, bar, collapse, fmt_local, truncate
+
+VIEWS = {"domains": "1 Domains", "clients": "2 Clients", "tlds": "3 TLDs", "health": "4 Health"}
+NARROW = 120
+
+
+def header_text(reader: Reader) -> Text:
+    """Single-line status header."""
+    cfg, st, now = reader.cfg, reader.status(), reader.now()
+    t = Text()
+    t.append(" blocktop ", style="bold reverse")
+    t.append(f"  {fmt_local(now, cfg.tz, '%Y-%m-%d %H:%M:%S %Z')}")
+    t.append("  │ last pull: ")
+    if st.last_success:
+        ok = st.status not in {"failed", "breaker-open", "disk-low"}
+        t.append(f"{fmt_local(st.last_success, cfg.tz)} ({ago(st.last_success, now)}) ")
+        t.append("✔" if ok else "✘", style="green" if ok else "red")
+    else:
+        t.append("never", style="yellow")
+    t.append(f"  │ next: {fmt_local(st.next_pull, cfg.tz, '%H:%M')}")
+    t.append("  │ status: ")
+    t.append(st.status, style=STATUS_STYLE.get(st.status, "yellow"))
+    if st.stale:
+        t.append("  ⚠ STALE", style="bold red")
+    if st.status in {"failed", "breaker-open", "disk-low"} and st.last_error:
+        t.append(f"\n {st.last_error[:160]}", style="red")
+    if st.rotation and st.rotation != "ok":
+        t.append(f"\n rotation: {st.rotation}", style="yellow")
+    return t
+
+
+class HelpScreen(ModalScreen[None]):
+    """Key reference."""
+
+    BINDINGS: ClassVar[list[BindingType]] = [Binding("escape,q,question_mark", "dismiss", "Close")]
+    TEXT = """[b]blocktop keys[/b]
+
+  1 2 3 4    Domains · Clients · TLDs · Health
+  r          Pull now, then open the Live window
+  L          Open the Live window (no pull)
+  /          Filter domains (Esc clears)
+  Enter      Drill down into the selected domain
+  p          Pause / resume auto-refresh
+  e          Export current view (CSV + JSON)
+  ?          This help
+  q          Quit
+
+[b]Live window[/b]
+  f          Follow: pull every LIVE_POLL_SECONDS (auto-stops)
+  /          Filter by domain
+  Esc        Back to dashboard"""
+
+    def compose(self) -> ComposeResult:
+        """Help body."""
+        yield Static(self.TEXT, id="help-body")
+
+
+class DrillScreen(ModalScreen[None]):
+    """Per-domain details."""
+
+    BINDINGS: ClassVar[list[BindingType]] = [Binding("escape,q", "dismiss", "Close")]
+
+    def __init__(self, reader: Reader, domain: str) -> None:
+        super().__init__()
+        self.reader, self.domain = reader, domain
+
+    def compose(self) -> ComposeResult:
+        """Drill-down body."""
+        cfg, d = self.reader.cfg, self.reader.drill(self.domain)
+        with Vertical(id="drill"):
+            yield Static(Text(self.domain, style="bold"))
+            if d is None:
+                yield Static("no data")
+                return
+            totals = "   ".join(
+                f"{w.title}: {self.reader.domain_total(self.domain, w.since):,}"
+                for w in self.reader.windows()
+            )
+            yield Static(totals)
+            yield Static("Last 24h, hourly:")
+            yield Sparkline(d.hourly, id="drill-spark")
+            yield Static(
+                f"first seen {fmt_local(d.first_seen, cfg.tz)} · "
+                f"last seen {fmt_local(d.last_seen, cfg.tz)}"
+            )
+            yield Static(
+                "Matched blocklist zone(s): " + ", ".join(f"{z} ({n})" for z, n in d.zones[:8])
+            )
+            yield Static("Query types: " + ", ".join(f"{q} {n}" for q, n in d.qtypes[:8]))
+
+
+class LiveScreen(Screen[None]):
+    """Individual blocks within the last LIVE_WINDOW_MINUTES."""
+
+    BINDINGS: ClassVar[list[BindingType]] = [
+        Binding("escape", "back", "Back"),
+        Binding("f", "follow", "Follow"),
+        Binding("slash", "filter", "Filter"),
+        Binding("r", "pull", "Pull now"),
+    ]
+
+    def __init__(self, reader: Reader) -> None:
+        super().__init__()
+        self.reader = reader
+        self.following_until = 0
+        self._bt_follow_timer: object | None = None
+
+    def compose(self) -> ComposeResult:
+        """Live body."""
+        yield Static(id="live-header")
+        yield Input(placeholder="filter domain…", id="live-filter")
+        yield DataTable(id="live-table", cursor_type="row", zebra_stripes=True)
+        yield Footer()
+
+    def on_mount(self) -> None:
+        """Set up table and refresh timer."""
+        table = self.query_one("#live-table", DataTable)
+        table.add_columns("Time", "Domain", "Type", "Zone", "×N")
+        box = self.query_one("#live-filter", Input)
+        box.display = False
+        box.can_focus = False
+        table.focus()
+        self.set_interval(2, self.refresh_live)
+        self.refresh_live()
+
+    def refresh_live(self) -> None:
+        """Re-query live events and header."""
+        cfg, now = self.reader.cfg, self.reader.now()
+        st = self.reader.status()
+        if self.following_until and now >= self.following_until:
+            self._bt_stop_follow("follow auto-stopped")
+        flt = self.query_one("#live-filter", Input).value.strip()
+        rows = self.reader.live(flt)
+        t = Text()
+        t.append(f" Live: last {cfg.live_window_minutes} min ", style="bold reverse")
+        t.append(f"  pulled {ago(st.last_success, now)}")
+        t.append(f"  │ newest log line {ago(st.newest_event, now)}")
+        if self.following_until:
+            t.append(f"  │ FOLLOW ({self.following_until - now}s left)", style="bold green")
+        if st.status in {"pulling", "retrying"}:
+            t.append("  │ pulling…", style="yellow")
+        elif st.status in {"failed", "breaker-open", "disk-low"}:
+            t.append(f"  │ pull failed: {st.last_error or st.status}", style="bold red")
+        elif not rows:
+            t.append("  │ no blocks in window (log is current)", style="green")
+        self.query_one("#live-header", Static).update(t)
+
+        table = self.query_one("#live-table", DataTable)
+        table.clear()
+        for ts, domain, zone, qtype, n in collapse(rows):
+            table.add_row(
+                fmt_local(ts, cfg.tz, "%H:%M:%S"), domain, qtype, zone, f"×{n}" if n > 1 else ""
+            )
+
+    def action_back(self) -> None:
+        """Leave (stops follow)."""
+        box = self.query_one("#live-filter", Input)
+        if box.has_focus:
+            box.display = False
+            box.can_focus = False
+            self.query_one("#live-table", DataTable).focus()
+            return
+        self._bt_stop_follow(None)
+        self.app.pop_screen()
+
+    def action_filter(self) -> None:
+        """Show and focus the filter box."""
+        box = self.query_one("#live-filter", Input)
+        box.can_focus = True
+        box.display = True
+        box.focus()
+
+    @on(Input.Changed, "#live-filter")
+    def _bt_filter_changed(self) -> None:
+        self.refresh_live()
+
+    def action_pull(self) -> None:
+        """Manual pull."""
+        if not self.reader.request_pull("manual"):
+            self.notify("database not initialised yet", severity="warning")
+
+    def action_follow(self) -> None:
+        """Toggle follow mode."""
+        if self.following_until:
+            self._bt_stop_follow("follow off")
+            return
+        cfg = self.reader.cfg
+        self.following_until = self.reader.now() + cfg.live_follow_max_minutes * 60
+        self.reader.request_pull("follow")
+        self._bt_follow_timer = self.set_interval(
+            cfg.live_poll_seconds, lambda: self.reader.request_pull("follow")
+        )
+        self.notify(
+            f"follow on: every {cfg.live_poll_seconds}s for {cfg.live_follow_max_minutes} min"
+        )
+        self.refresh_live()
+
+    def _bt_stop_follow(self, message: str | None) -> None:
+        timer = self._bt_follow_timer
+        if timer is not None:
+            timer.stop()  # type: ignore[attr-defined]
+        self._bt_follow_timer = None
+        self.following_until = 0
+        if message:
+            self.notify(message)
+
+
+class BlocktopApp(App[None]):
+    """Dashboard application."""
+
+    TITLE = "blocktop"
+    CSS = """
+    #status { height: auto; padding: 0 0; }
+    #filter { display: none; }
+    #switch { height: 1fr; }
+    #tops { grid-size: 4; grid-gutter: 0 1; height: 1fr; }
+    .col { border: round $primary; height: 1fr; }
+    .col DataTable { height: 1fr; }
+    #health, #clients { height: 1fr; }
+    #drill, #help-body { width: 90; height: auto; border: thick $accent; padding: 1 2;
+                         background: $surface; }
+    DrillScreen, HelpScreen { align: center middle; }
+    #drill-spark { height: 3; }
+    #live-table { height: 1fr; }
+    """
+    BINDINGS: ClassVar[list[BindingType]] = [
+        Binding("q", "quit", "Quit"),
+        Binding("r", "pull_now", "Pull now"),
+        Binding("L", "live", "Live"),
+        Binding("slash", "filter", "Filter"),
+        Binding("p", "pause", "Pause"),
+        Binding("e", "export", "Export"),
+        Binding("question_mark", "help", "Help"),
+        Binding("1", "view('domains')", "Domains", show=False),
+        Binding("2", "view('clients')", "Clients", show=False),
+        Binding("3", "view('tlds')", "TLDs", show=False),
+        Binding("4", "view('health')", "Health", show=False),
+        Binding("tab", "next_view", "Next view", show=False),
+        Binding("escape", "clear_filter", "Clear", show=False),
+    ]
+
+    def __init__(self, cfg: Config) -> None:
+        super().__init__()
+        self.cfg = cfg
+        self.reader = Reader(cfg)
+        self.view = "domains"
+        self.paused = False
+        self.filter = ""
+        self._bt_rows: dict[str, list[tuple[str, int]]] = {}
+
+    # -------------------------------------------------------------- layout
+
+    def compose(self) -> ComposeResult:
+        """Dashboard layout."""
+        yield Static(id="status")
+        yield Static(id="views")
+        yield Input(placeholder="filter domains (substring)…", id="filter")
+        with ContentSwitcher(initial="tops", id="switch"):
+            with Grid(id="tops"):
+                # Window set depends only on DAYS_KEEP_DATA: fixed for the process lifetime.
+                for w in self.reader.windows():
+                    with Vertical(classes="col", id=f"c-{w.key}"):
+                        table: DataTable[object] = DataTable(id=f"t-{w.key}", cursor_type="row")
+                        table.add_columns("#", "Domain", "Count", "")
+                        yield table
+            yield VerticalScroll(
+                Static(
+                    "Top clients is disabled in v1.\n\n"
+                    "Firewalla's dnsmasq forwards every query to Unbound, so Unbound only ever "
+                    "sees 127.0.0.1 as the client. Client IPs are still stored for a future "
+                    "version.",
+                    id="clients-msg",
+                ),
+                id="clients",
+            )
+            with Vertical(id="health"):
+                yield Static(id="health-summary")
+                yield DataTable(id="pulls", zebra_stripes=True)
+        yield Footer()
+
+    def on_mount(self) -> None:
+        """Build columns and start timers."""
+        pulls = self.query_one("#pulls", DataTable)
+        pulls.add_columns(
+            "Started", "Kind", "OK", "Bytes", "Lines", "Blocks", "Dup", "Errors", "Rotated", "Error"
+        )
+        box = self.query_one("#filter", Input)
+        box.can_focus = False
+        self.query_one("#tops DataTable", DataTable).focus()
+        self._bt_apply_layout()
+        self.set_interval(1, self._bt_tick_header)
+        self.set_interval(self.cfg.ui_refresh_seconds, self._bt_auto_refresh)
+        self.refresh_data()
+
+    def _bt_apply_layout(self) -> None:
+        n = len(self.reader.windows())
+        width = self.size.width or 160
+        per_row = n if width >= NARROW else (2 if width >= 70 else 1)
+        grid = self.query_one("#tops", Grid)
+        grid.styles.grid_size_columns = max(1, min(n, per_row))
+
+    def on_resize(self) -> None:
+        """Stack columns on narrow terminals."""
+        self._bt_apply_layout()
+        self.refresh_data()
+
+    # ------------------------------------------------------------- refresh
+
+    def _bt_tick_header(self) -> None:
+        self.query_one("#status", Static).update(header_text(self.reader))
+
+    def _bt_auto_refresh(self) -> None:
+        if not self.paused:
+            self.refresh_data()
+
+    def refresh_data(self) -> None:
+        """Reload whichever view is active."""
+        self._bt_tick_header()
+        views = Text()
+        for key, label in VIEWS.items():
+            views.append(f" {label} ", style="reverse" if key == self.view else "dim")
+        if self.paused:
+            views.append("  PAUSED", style="bold yellow")
+        if self.filter:
+            views.append(f"  filter: {self.filter}", style="cyan")
+        self.query_one("#views", Static).update(views)
+        if self.view in {"domains", "tlds"}:
+            self._bt_refresh_tops()
+        elif self.view == "health":
+            self._bt_refresh_health()
+
+    def _bt_refresh_tops(self) -> None:
+        wins = self.reader.windows()
+        grid = self.query_one("#tops", Grid)
+        cols = max(1, int(grid.styles.grid_size_columns or 1))
+        # rank + count + 12-cell bar + cell padding + borders ≈ 31 columns of overhead
+        name_width = max(12, (self.size.width or 160) // cols - 31)
+        kind = "domain" if self.view == "domains" else "tld"
+        for w in wins:
+            rows = self.reader.top(w.since, kind, self.filter)
+            self._bt_rows[w.key] = rows
+            col = self.query_one(f"#c-{w.key}", Vertical)
+            col.border_title = f"{w.title} · {self.reader.total(w.since):,} blocked"
+            col.border_subtitle = w.footer
+            table = self.query_one(f"#t-{w.key}", DataTable)
+            cursor = table.cursor_row
+            table.clear()
+            peak = rows[0][1] if rows else 0
+            for rank, (name, n) in enumerate(rows, 1):
+                table.add_row(
+                    rank,
+                    truncate(name, name_width),
+                    f"{n:,}",
+                    Text(bar(n, peak), style="red"),
+                    key=name,
+                )
+            if rows:
+                table.move_cursor(row=min(cursor, len(rows) - 1))
+
+    def _bt_refresh_health(self) -> None:
+        cfg, st, now = self.cfg, self.reader.status(), self.reader.now()
+        lines = [
+            f"Status: {st.status}   consecutive failures: {st.failures}",
+            f"Last attempt: {fmt_local(st.last_attempt, cfg.tz)} ({ago(st.last_attempt, now)})",
+            f"Last success: {fmt_local(st.last_success, cfg.tz)} ({ago(st.last_success, now)})"
+            + ("   ⚠ STALE" if st.stale else ""),
+            f"Next pull:    {fmt_local(st.next_pull, cfg.tz)}",
+            f"Newest block: {fmt_local(st.newest_event, cfg.tz)} ({ago(st.newest_event, now)})",
+            f"Remote rotation: {st.rotation or 'not yet run'}   "
+            f"every {cfg.remote_rotate_hours}h or >{cfg.remote_max_mb} MB",
+            f"Retention: {cfg.days_keep_data} days   Source: {cfg.fw_user}@{cfg.fw_host}:"
+            f"{cfg.remote_log_path}",
+        ]
+        if st.last_error:
+            lines.append(f"Last error: {st.last_error}")
+        if st.warnings:
+            lines.append(f"Warnings: {st.warnings}")
+        self.query_one("#health-summary", Static).update("\n".join(lines))
+        table = self.query_one("#pulls", DataTable)
+        table.clear()
+        for started, _fin, kind, ok, err, b, ln, bl, dup, pe, rot in self.reader.pulls():
+            table.add_row(
+                fmt_local(int(str(started)), cfg.tz, "%m-%d %H:%M:%S"),
+                kind,
+                Text("✔", "green") if ok else Text("✘", "red") if ok == 0 else "…",
+                f"{int(str(b)):,}",
+                ln,
+                bl,
+                dup,
+                pe,
+                rot,
+                (str(err or ""))[:60],
+            )
+
+    # ------------------------------------------------------------- actions
+
+    def action_view(self, view: str) -> None:
+        """Switch view."""
+        self.view = view
+        target = {"domains": "tops", "tlds": "tops", "clients": "clients", "health": "health"}
+        self.query_one("#switch", ContentSwitcher).current = target[view]
+        self.refresh_data()
+
+    def action_next_view(self) -> None:
+        """Cycle views."""
+        keys = list(VIEWS)
+        self.action_view(keys[(keys.index(self.view) + 1) % len(keys)])
+
+    def action_pull_now(self) -> None:
+        """Request a pull and open the live window."""
+        if not self.reader.request_pull("manual"):
+            self.notify("database not initialised yet: is the daemon running?", severity="warning")
+        self.push_screen(LiveScreen(self.reader))
+
+    def action_live(self) -> None:
+        """Open the live window without pulling."""
+        self.push_screen(LiveScreen(self.reader))
+
+    def action_filter(self) -> None:
+        """Show the filter box."""
+        box = self.query_one("#filter", Input)
+        box.can_focus = True
+        box.styles.display = "block"
+        box.focus()
+
+    @on(Input.Submitted, "#filter")
+    @on(Input.Changed, "#filter")
+    def _bt_filter_changed(self, event: Input.Changed | Input.Submitted) -> None:
+        self.filter = event.value.strip()
+        self.refresh_data()
+
+    def action_clear_filter(self) -> None:
+        """Hide and clear the filter."""
+        box = self.query_one("#filter", Input)
+        box.value = ""
+        box.styles.display = "none"
+        box.can_focus = False
+        self.filter = ""
+        self.query_one("#tops DataTable", DataTable).focus()
+        self.refresh_data()
+
+    def action_pause(self) -> None:
+        """Toggle auto-refresh."""
+        self.paused = not self.paused
+        self.refresh_data()
+
+    def action_help(self) -> None:
+        """Show help."""
+        self.push_screen(HelpScreen())
+
+    @on(DataTable.RowSelected)
+    def _bt_drill(self, event: DataTable.RowSelected) -> None:
+        if self.view != "domains" or event.data_table.id in {"pulls"}:
+            return
+        domain = event.row_key.value
+        if domain:
+            self.push_screen(DrillScreen(self.reader, domain))
+
+    def action_export(self) -> None:
+        """Write the current view to CSV and JSON under the exports dir."""
+        if self.view not in {"domains", "tlds"}:
+            self.notify("export works in Domains and TLDs views", severity="warning")
+            return
+        out_dir = self.cfg.export_dir
+        try:
+            out_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+            stamp = datetime.now(self.cfg.tz).strftime("%Y%m%d-%H%M%S")
+            base = out_dir / f"blocktop-{self.view}-{stamp}"
+            records = [
+                {"window": key, "rank": i, "name": name, "count": n}
+                for key, rows in self._bt_rows.items()
+                for i, (name, n) in enumerate(rows, 1)
+            ]
+            with base.with_suffix(".csv").open("w", newline="", encoding="utf-8") as fh:
+                writer = csv.DictWriter(fh, fieldnames=["window", "rank", "name", "count"])
+                writer.writeheader()
+                writer.writerows(records)
+            base.with_suffix(".json").write_text(json.dumps(records, indent=2), "utf-8")
+        except OSError as exc:
+            self.notify(f"export failed: {exc.strerror}", severity="error")
+            return
+        self.notify(f"exported {base.name}.csv/.json")
+
+
+def run(cfg: Config) -> None:
+    """Run the TUI."""
+    BlocktopApp(cfg).run()

@@ -1,0 +1,198 @@
+# plan.md — firewalla-unbound-blocktop (working name)
+
+htop-style text dashboard for what Firewalla's Unbound blocks. Top-20 lists for last hour / 24h / 7d / 30d (never longer than retention). Hourly SSH pull, SQLite aggregate, Textual TUI, live 5-minute window. Container (1000:1000, hardened), MIT, all config via ENV.
+
+## Prerequisites (README lists these only — no how-to)
+- Firewalla reachable on LAN with SSH enabled.
+- SSH key already authorized on the Firewalla; private key + pinned `known_hosts` mounted into the container.
+- Unbound block logging already enabled, writing to a dedicated logfile (§2).
+- `unbound-control` usable on the Firewalla (needed for `log_reopen`, §4).
+- Docker or rootless Podman host; writable host dir for `~/firewalla-logs`.
+
+## Scope
+- **v1:** pull, parse, aggregate, TUI (1h/24h/7d/30d), pull-now + live 5-min window, retention, hardening, docs.
+- **Future (§13):** per-blocklist attribution (RPZ, or pull lists + match locally on pihole1), notifications, Prometheus, extras (§7).
+
+## 0. Verify on the Firewalla first (blocks design — do before coding)
+Run on box, paste output into repo `docs/samples/`:
+1. Where Unbound logs: `grep -rE 'logfile|use-syslog|log-' ~/.firewalla/run/unbound ~/.firewalla/config/unbound_local` and `journalctl -u unbound* | tail`.
+2. Current blocklist mechanism: `local-zone: "x" always_nxdomain|always_null|refuse` lines vs RPZ. Which files, how many domains, one file or per-list.
+3. Sample ~50 blocked-line log entries after enabling logging (§2). Confirm exact line format, whether client IP is present, timestamp format.
+4. `sshd` has `sftp-server`? `which rsync`? (Plan assumes neither; **nothing is ever installed on Firewalla** — no apt/dpkg.)
+5. Free space + logrotate behavior for the log path.
+
+## 1. Architecture
+```
+Firewalla ──ssh (read-only key, hourly)──► /data/logs mirror (~/firewalla-logs)
+                                              │ incremental, offset-tracked
+                                              ▼
+                              parser/aggregator ──► SQLite (WAL, /data/db)
+                                              ▲                │
+                         pull-now request ────┘                ▼
+                                                    Textual TUI (tty + optional web)
+```
+Single image, two processes under a tiny supervisor (s6-less: Python entrypoint spawns both, restarts daemon on crash):
+- `blocktop-daemon`: scheduler, puller, parser, retention, healthcheck file.
+- `blocktop-ui`: Textual app. Read-only SQLite connection. "Pull now" = insert row in `pull_requests`; daemon polls every 2s. (Needed because `textual serve` spawns one UI process per browser session.)
+
+Stack: Python 3.13, `textual`, `textual-serve` (optional web), `paramiko` or system `openssh-client` (prefer `ssh` exec: `stat` + `tail -c +N`, no remote deps), stdlib `sqlite3`, `zoneinfo`. No heavy deps.
+
+## 2. Unbound-side logging (documented in docs/FIREWALLA.md; user applies once; tool never edits Unbound config)
+§0 result (2026-12-15): no `logfile`, no `log-local-actions`, blocks = `always_null`, per-list files, box TZ America/New_York, rsync + sftp-server present.
+New dedicated add-on `~/.firewalla/config/unbound_local/blocktop-logging.conf` (keeps DoT conf untouched):
+```
+server:
+    use-syslog: no               # default yes → logfile would be ignored
+    logfile: "/log/blocktop/blocks.log"   # /log = eMMC partition, 717M free; dir pi:pi 0750
+    log-time-ascii: no           # epoch seconds: UTC, no year/DST ambiguity
+    log-local-actions: yes       # local-zone hits only — NOT every query
+```
+- `verbosity: 1` already set in `unbound_local.conf`; not duplicated. Parser skips non-local-action lines.
+- §0b result: Unbound runs as `pi`, no chroot, cwd `/home/pi/.firewalla/run/unbound`; remote-control on 127.0.0.1:9053, no certs; bundled `unbound-control` needs `LD_LIBRARY_PATH=$U` (libhiredis). → **no sudo anywhere at runtime.**
+- One-time `sudo install -d -o pi -g pi -m 0750 /log/blocktop` (user), then one `systemctl restart unbound` to load conf. Rollback: delete conf, restart.
+- Firewalla may restart Unbound itself (pid file 04:17) — append mode, harmless. If Firewalla's own /log cleanup removes our file, inode change → handled as rotation.
+- Do **not** use `log-queries: yes`: logs every query, huge volume on Firewalla storage, privacy-heavy, and can't tell blocked from allowed anyway.
+- Without `log-queries`, no total-query count → no "% blocked". Document as known limitation; optional `LOG_QUERIES_MODE` later.
+- Client IP may be absent in `log-local-actions` lines (verify §0.3). If absent: "top clients" view disabled/greyed unless RPZ mode (below) supplies it.
+
+## 3. Per-blocklist attribution — **FUTURE (v2), not in v1** (see §13)
+v1 stores `list` = NULL and hides list tags/view. Notes kept for the later build:
+Unbound's local-zone log does not name the list. Three modes, `ATTRIBUTION_MODE`:
+1. `rpz` **(best, true attribution)** — Unbound ≥1.14 (Firewalla now on 1.26.1) supports RPZ with per-zone logging:
+   ```
+   rpz:
+       name: "hagezi-pro"
+       zonefile: ".../hagezi-pro.rpz"     # hagezi publishes RPZ format
+       rpz-action-override: nxdomain
+       rpz-log: yes
+       rpz-log-name: "hagezi-pro"
+   ```
+   Log line names the zone (and client). Needs `respip` in `module-config` — **verify against Firewalla's templated conf**, and check RAM cost of RPZ vs local-zone for huge lists (Gold Plus has 16 GB). Parser extracts zone name directly.
+2. `index` — no Unbound change. Daemon also pulls the blocklist files (`BLOCKLIST_GLOB`, mtime-checked), builds domain→[lists] map (list name = filename stem), and attributes each blocked domain by walking up labels (`a.b.ads.com` → `ads.com`) since local-zone matches subdomains. Domain in several lists → credit all, flag `multi`. Requires lists kept as separate files; if he merges into one file, split per list (his `firewalla-huge-blocklists` `blocklists.env` already has the names — reuse). Rebuild index only when remote mtime changes.
+3. `none` — skip.
+Store `list` column per hit; TUI view "Top blocklists" + per-domain list names.
+
+## 4. Pull layer (robustness is the core requirement)
+- Env-driven ssh: host, port, user, key path, pinned `known_hosts`, `StrictHostKeyChecking=yes`, `BatchMode=yes`, `ConnectTimeout`, `ServerAliveInterval`, hard wall-clock timeout per pull.
+- Incremental: per remote file store `(inode, size, offset, sha256 of first 256 B)`. Pull only `tail -c +offset+1`. Detect rotation (inode/head-hash change or size < offset) → finish old rotated file (`*.1`, `*.gz` via `RESCAN_ROTATED`) then restart at 0. Live pulls (hourly / pull-now / follow) never write remote.
+- **Remote lifecycle (tool owns it; revised 2026-12-15):** every `REMOTE_ROTATE_HOURS` (default 24) or when remote size > `REMOTE_MAX_MB`:
+  1. pull active file to EOF; 2. `mv blocks.log blocks.log.<utc_epoch>` (same dir, Unbound keeps writing to old inode); 3. `LD_LIBRARY_PATH=$U $U/unbound-control -c $U/unbound.conf log_reopen` (as pi, no sudo) → fresh `blocks.log`; 4. pull rotated remainder, compare full sha256 remote vs mirror; 5. match → `rm` rotated; mismatch → keep, retry next cycle.
+  - Startup sweeps leftover `blocks.log.<digits>` (crash mid-rotation) through steps 4–5.
+  - Never SIGHUP/restart Unbound (full reload: cache flush + ~1M zone reparse). No `log_reopen` → rotation disabled, UI warns, live pulls continue.
+  - Deletes restricted to regex `^blocks\.log\.[0-9]{10}$` inside `FW_LOG_DIR`; remote commands built from validated config only, no shell interpolation of remote data. Only coreutils + `unbound-control` used; nothing installed.
+- Mirror to `/data/logs` (host `~/firewalla-logs`): append to temp → `fsync` → atomic rename/append; keep raw files for `DAYS_KEEP_DATA`.
+- Ingest is **exactly-once**: parse + upsert counts + advance offset in ONE SQLite transaction. Crash anywhere → replay safe.
+- Only consume complete lines (cut at last `\n`); partial tail waits for next pull.
+- Bad lines: skipped, counted (`parse_errors`), first N samples logged. Never crash on garbage.
+- Retry: exp. backoff + jitter, max attempts per cycle, then wait for next schedule. Circuit breaker after N consecutive failures (longer sleep, UI banner red). File lock prevents overlapping pulls.
+- Disk guard: refuse to write if free space < `MIN_FREE_MB`; DB retention prune + `VACUUM` weekly.
+- Clock: all storage UTC; display via `TZ`. Handle DST (zoneinfo), log timestamps parsed with `LOG_TZ` (Firewalla local vs UTC — verify §0.3) with explicit fallback.
+- Healthcheck: daemon touches `/data/health` on each loop; Docker `HEALTHCHECK` fails if stale > 2× interval.
+- State shown in UI: `last attempt`, `last success`, `next pull`, `status`, `lines ingested`, `parse errors`, `consecutive failures`, plus **stale warning** if last success > 2× interval.
+
+## 5. Data model (SQLite WAL, `/data/db/blocktop.db`, chmod 600)
+```
+hits(bucket_utc INTEGER,   -- minute epoch
+     domain TEXT, client TEXT, qtype TEXT, list TEXT, action TEXT,
+     n INTEGER, PRIMARY KEY(bucket_utc,domain,client,qtype,list,action))
+files(path, inode, size, offset, head_sha, updated_utc)
+pulls(id, started_utc, finished_utc, ok, err, bytes, lines, parse_errors)
+pull_requests(id, requested_utc, claimed_utc)
+live_events(ts_utc INTEGER, client TEXT, domain TEXT, qtype TEXT, list TEXT)  -- raw per-event, pruned to min(24h, retention); feeds live window
+meta(k,v)
+```
+Top-N = `SUM(n) GROUP BY domain WHERE bucket_utc >= now-window ORDER BY 2 DESC LIMIT 20`. Windows rolling: 1h / 24h / 7d / 30d (`WEEK_MODE=rolling|calendar` applies to 7d). Minute buckets keep DB tiny and queries fast.
+
+**Retention — `DAYS_KEEP_DATA=30`** (default 30, min 1, max 365). Daily prune of `hits`, `live_events`, `pulls` and raw mirror files in `~/firewalla-logs` older than it; weekly `VACUUM`. Ingest also drops log lines older than the cutoff.
+- **Window clamping:** shown windows = {1h, 24h, 7d, 30d} filtered to `window <= DAYS_KEEP_DATA`. `DAYS_KEEP_DATA=20` → 30d column not rendered (columns re-flow); `=3` → only 1h/24h. UI never shows a window longer than retention.
+- **Coverage honesty:** if actual data is younger than a window (fresh install, short Firewalla history), column footer shows span, e.g. `30d (partial: 9d, since Dec 6)`.
+- **Backfill:** first run (`BACKFILL_ON_FIRST_RUN=true`) ingests everything Firewalla still has (current + rotated `*.1`/`*.gz`) within the retention cutoff. Bounded by Firewalla's own log retention (documented); the local mirror is what lets us hold 30d afterwards.
+- Lowering retention applies at next prune; raising it never fabricates older data.
+
+## 6. TUI (all text, htop feel)
+Header: title · local time+TZ · **last pull: 2026-12-15 11:02 EST (23m ago) ✔** · next pull · status.
+Body: up to 4 columns (Last hour | Last 24h | Last 7d | Last 30d — clamped by `DAYS_KEEP_DATA`, §5), each Top 20: rank, domain, count, bar. Domain truncation w/ full-name on select. Stack columns on narrow terminals.
+Views (Tab / number keys): `1 Domains` · `2 Clients` · `3 TLDs` · `4 Pull history/health` · `5 Blocklists` (v2).
+Keys: `r` **pull now** → pulls, then opens the Live window (below) ·`L` open Live window without pulling · `/` filter domain substring · `Enter` drill-down (hourly sparkline, clients, lists for that domain) · `c` toggle client names (via `CLIENT_NAMES_FILE`) · `p` pause refresh · `e` export CSV/JSON of current view · `?` help · `q` quit.
+Auto-refresh UI every `UI_REFRESH_SECONDS` (reads DB only). Terminal-size adaptive (stack columns if < 120 cols).
+**Live window (last 5 min)** — separate pane/screen, for diagnosing "why is X broken right now":
+- Reverse-chronological table of individual blocks in last `LIVE_WINDOW_MINUTES=5`: local time `HH:MM:SS`, client (mapped name if `CLIENT_NAMES_FILE`), domain, qtype, consecutive duplicates collapsed to `×N`.
+- Filter box (client/domain substring) to watch one device. `Esc` returns to dashboard.
+- `f` follow mode: auto-pull every `LIVE_POLL_SECONDS=10` (floor 5) while pane is open; auto-stops after `LIVE_FOLLOW_MAX_MINUTES=15` or on close, so it can't hammer the Firewalla. Pull-now and follow share the same lock/backoff as the scheduled pull.
+- Header: `pulled Ns ago`. Distinguishes "no blocks in last 5 min" from "log stale / pull failed" (newest log line age shown).
+- Source: `live_events`. Latency bounded by how fast Unbound flushes its log (document).
+Access: `podman exec -it blocktop blocktop` (TTY) and optional `textual serve` on `WEB_BIND=127.0.0.1:8080` (`WEB_ENABLED=false` default).
+
+## 7. Extra ideas (ranked; all post-v1 — see §13)
+1. **"Why blocked?" lookup** — type a domain → which lists contain it (works in `index` mode even for domains with zero hits). Great for false-positive triage.
+2. First-seen-blocked highlighting (new domains in 24h vs prior 6 days).
+3. Noisy-device detection (client with outsized share).
+4. Trend arrow vs previous equal window (▲▼).
+5. Prometheus `/metrics` (opt-in) → Grafana/homepage widget.
+6. ntfy/webhook alert on block spike or pull stale > N hours.
+7. Allowlist hint: copy-ready `local-zone: "x" transparent` line for a selected domain (display only, never applied).
+8. Multi-source: `SOURCES=` list to support several Firewalla boxes later (design `source` column now; cheap).
+
+## 8. ENV (all config; `.env.example` + docs/CONFIG.md table)
+`TZ` · `FW_HOST` `FW_PORT` `FW_USER` `FW_SSH_KEY` `FW_KNOWN_HOSTS` · `FW_LOG_DIR=/log/blocktop` `FW_LOG_NAME=blocks.log` `FW_UNBOUND_DIR=/home/pi/.firewalla/run/unbound` `REMOTE_ROTATE_HOURS=24` `REMOTE_MAX_MB` `REMOTE_DELETE=true` · `PULL_INTERVAL_MINUTES=60` `PULL_TIMEOUT_SECONDS` `PULL_MAX_RETRIES` `PULL_BACKOFF_BASE` `PULL_STARTUP_DELAY` · `LOG_DIR=/data/logs` `DB_PATH` · `LOG_TZ` `LOG_FORMAT=auto|local-actions|rpz` · `DAYS_KEEP_DATA=30` `MIN_FREE_MB` `BACKFILL_ON_FIRST_RUN=true` · `LIVE_WINDOW_MINUTES=5` `LIVE_POLL_SECONDS=10` `LIVE_FOLLOW_MAX_MINUTES=15` · `TOP_N=20` `WEEK_MODE` `UI_REFRESH_SECONDS` `CLIENT_NAMES_FILE` · `WEB_ENABLED` `WEB_BIND` `WEB_BASIC_AUTH_USER/PASS` · `LOG_LEVEL`. Validate all at startup; fail fast with clear message; never print secrets.
+
+## 9. Container / deploy
+- Multi-stage slim image runs as **1000:1000** (`USER 1000:1000`; compose `user: "1000:1000"`; Quadlet `User=1000` `Group=1000` + `UserNS=keep-id:uid=1000,gid=1000` so bind mounts owned by host UID 1000 stay writable under rootless Podman; `/data` pre-chowned 1000:1000 in image; no shell-time chown/entrypoint root step), `read_only: true` rootfs + tmpfs `/tmp`, `cap_drop: [ALL]`, `no-new-privileges`, pinned deps + digest-pinned base, `HEALTHCHECK`.
+- Mounts: `~/firewalla-logs:/data/logs`, `blocktop-db:/data/db`, key + known_hosts `:ro`.
+- Ship `compose.yaml` **and** a rootless Podman Quadlet `blocktop.container` example (he runs Podman/Quadlet on pihole1).
+- CI: GH Actions → GHCR, multi-arch amd64+arm64 (pure Python, no untested workarounds), tests + ruff + mypy + Trivy; Dependabot; CodeQL; immutable releases on.
+
+## 10. Repo layout
+```
+blocktop/ {config.py, pull.py, parse.py, store.py, attribute.py, daemon.py, ui/}
+tests/ {fixtures/ (real sample logs), test_parse, test_rotation, test_pull_failures, test_store_idempotent}
+docs/ {CONFIG.md, FIREWALLA.md, ARCHITECTURE.md}
+README.md  SECURITY.md  LICENSE(MIT)  Dockerfile  compose.yaml  blocktop.container  .env.example
+```
+- README (short, per his style): title, one-paragraph summary, screenshot, **AI warning (built heavily with Claude)**, quick start (5 lines), hobby/not-for-profit note, "no thanks needed", links to docs. Everything else in docs/.
+- SECURITY.md: threat model (DNS logs = browsing history; client IPs), dedicated key with `from="<pihole1 IP>",no-pty,no-port-forwarding,no-agent-forwarding,no-X11-forwarding` (no forced command: would need a script on the box), pinned host key, remote writes limited to rename/delete of rotated block logs + `unbound-control log_reopen`, container hardening, UI bind 127.0.0.1 by default + basic auth if exposed, DB 0600, secrets via files not env where possible (`*_FILE` variants), vuln reporting via GitHub private advisories.
+
+## 11. Test plan (concrete verification)
+- Unit: parser vs real fixtures (both formats, missing client, garbage lines, DST boundary).
+- Rotation: truncate/rotate/gz mid-ingest → no double count, no loss.
+- Failure injection: ssh timeout, auth fail, host-key mismatch, disk full, kill -9 mid-transaction → state consistent; UI banner correct.
+- Idempotence: ingest same file twice → counts unchanged.
+- Retention: `DAYS_KEEP_DATA=20` → no 30d column; `=3` → 1h/24h only; lowering prunes DB + raw files; partial-coverage footer correct on fresh DB; backfill respects cutoff.
+- Live window: events outside 5 min excluded; `×N` collapse; follow mode auto-stops; pull-now during running pull doesn't double-run.
+- Runs as 1000:1000 with read-only rootfs + cap_drop ALL (compose and rootless Podman keep-id) and can write `/data`.
+- Perf: 10M-line fixture ingests < N min; top-20 query < 100 ms.
+- E2E: compose up against a local sshd container serving fixture logs.
+
+## 12. Build order (tasks)
+- [ ] §0 sample capture → commit fixtures
+- [ ] config.py + env validation
+- [ ] parse.py + tests
+- [ ] store.py (schema, idempotent ingest)
+- [ ] pull.py (ssh incremental, rotation, retries, breaker)
+- [ ] retention/prune + window clamping + coverage logic
+- [ ] daemon.py (schedule, pull-now, health)
+- [ ] TUI (4-column → views → drill-down → pull-now → live 5-min window + follow)
+- [ ] Dockerfile/compose/Quadlet/CI
+- [ ] README, SECURITY.md, CONFIG.md, FIREWALLA.md, MIT LICENSE
+- [ ] Branch → PR; never push to main
+
+## 13. Future (post-v1) — leave hooks in v1
+1. **Per-blocklist attribution** (§3). v1: `list` column NULL, parser calls a pluggable `Attributor` (no-op in v1). Two options:
+   - (a) **RPZ** zones with `rpz-log-name` — needs Firewalla conf change (`respip` module, RAM check).
+   - (b) **Index/match locally on pihole1**: container pulls blocklist files over the same SSH link (`FW_BLOCKLIST_GLOB`, mtime-checked), builds domain→lists map, label-walk match, multi-list credit. No Firewalla change; needs per-list files.
+   - Unlocks: list tag in Top-20, Blocklists view (`5`), "why blocked?" lookup, per-list counts. Env: `ATTRIBUTION_MODE=none|index|rpz`.
+2. **Notifications**: ntfy, generic webhook, SMTP email. Triggers: pull stale > N h, N consecutive pull failures, block spike vs 7d baseline, first-seen-blocked domain, noisy client. Dedup + cooldown + TZ-aware quiet hours. `NOTIFY_*` env; v1 schema gets an empty `alerts_sent(key, last_sent_utc)` table.
+3. Prometheus `/metrics` (opt-in).
+4. Multi-source (several Firewallas): add `source` column now.
+5. Remaining §7 ideas.
+
+## 14. v1 build decisions (2026-12-15, from real samples)
+- Format verified: `[epoch] unbound[pid:tid] info: <zone>. <action> <client>@<port> <qname>. <qtype> IN`. Epoch → `LOG_TZ` not needed.
+- Client is always `127.0.0.1` (dnsmasq forwards) → Clients view disabled; client still stored.
+- dnsmasq double-forwards every query → `DEDUP_SECONDS=1` (same name+type within 1 s counted once).
+- Matched `zone` stored per hit; drill-down shows it; v2 index attribution becomes an exact zone→list lookup (no label walk).
+- `list` stored as `''` (not NULL) so the hits upsert key stays unique.
+- Own rotation replaces logrotate/`*.gz` handling; truncation + inode reuse still detected.
+- Remote reads use single-process `dd` (no SIGPIPE ambiguity); hash pipes use `pipefail`.
+- Web UI: no built-in basic auth (textual-serve has none) → loopback bind + reverse proxy; `WEB_BASIC_AUTH_*` dropped.
+- Health = daemon heartbeat (not pull freshness), so a Firewalla outage doesn't restart-loop the container; staleness shown in UI.

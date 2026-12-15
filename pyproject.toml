@@ -1,0 +1,60 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "blocktop"
+version = "0.1.0"
+description = "htop-style TUI of what Unbound on Firewalla blocks."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.13"
+dependencies = [
+    "textual>=8.2,<9",
+    "textual-serve>=1.1,<2",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=9",
+    "pytest-asyncio>=1.5",
+    "ruff>=0.17",
+    "mypy>=2.3",
+]
+
+[project.scripts]
+blocktop = "blocktop.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["blocktop"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S", "SIM", "RUF", "PL"]
+ignore = [
+    "S603",    # subprocess without shell: argv built from validated config
+    "PLR0913", # explicit arguments preferred over kwargs bags
+    "PLR2004", # magic values in tests/limits are documented inline
+    "RUF001",  # intentional Unicode (×, bars) in UI strings
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S108", "PLR0915", "S607"]
+
+[tool.mypy]
+python_version = "3.13"
+strict = true
+packages = ["blocktop"]
+
+[[tool.mypy.overrides]]
+module = ["textual_serve.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
