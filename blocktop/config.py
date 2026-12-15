@@ -9,6 +9,7 @@ Validation is strict and happens once at startup; failures raise
 
 from __future__ import annotations
 
+import ipaddress
 import os
 import re
 from collections.abc import Mapping
@@ -19,6 +20,9 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 DEFAULT_BLOCK_ACTIONS = (
     "always_null,always_nxdomain,always_refuse,always_deny,refuse,deny,inform_deny"
 )
+DEFAULT_WEB_BIND = "localhost:8080"
+_SECRET_NAME = re.compile(r"PASS|SECRET|TOKEN", re.IGNORECASE)
+_SAFE_URL = re.compile(r"(https?://[A-Za-z0-9.\-\[\]:]+(/[A-Za-z0-9._~/-]*)?)?")
 _SAFE_REMOTE_PATH = re.compile(r"^/[A-Za-z0-9._/-]+$")
 _SAFE_NAME = re.compile(r"^[A-Za-z0-9._-]+$")
 _SAFE_HOST = re.compile(r"^[A-Za-z0-9.:-]+$")
@@ -79,11 +83,15 @@ class Config:
     ui_refresh_seconds: int
     # Web
     web_enabled: bool
-    web_host: str
+    web_bind: str
+    web_hosts: tuple[str, ...]
     web_port: int
+    web_public_url: str
     # Misc
     log_level: str
     run_dir: Path = field(default=Path("/tmp/blocktop"))  # noqa: S108 - tmpfs in container
+    # (name, shown value, "set" | "default" | "file") per variable read; startup summary only
+    settings: tuple[tuple[str, str, str], ...] = field(default=(), repr=False, compare=False)
 
     @property
     def remote_log_path(self) -> str:
@@ -112,10 +120,21 @@ class _Env:
     def __init__(self, env: Mapping[str, str]) -> None:
         self._env = env
         self.errors: list[str] = []
+        self.seen: dict[str, tuple[str, str]] = {}
+        self._from_file: set[str] = set()
+
+    def note(self, name: str, value: object, was_set: bool) -> None:
+        """Record the effective value of ``name`` for the startup summary (secrets masked)."""
+        if name in self._from_file:
+            self.seen[name] = ("(read from file)", "file")
+        else:
+            shown = "***" if _SECRET_NAME.search(name) else str(value)
+            self.seen[name] = (shown, "set" if was_set else "default")
 
     def raw(self, name: str) -> str | None:
         file_var = f"{name}_FILE"
         if self._env.get(file_var):
+            self._from_file.add(name)
             try:
                 return Path(self._env[file_var]).read_text(encoding="utf-8").strip()
             except OSError as exc:
@@ -137,6 +156,9 @@ class _Env:
                 self.errors.append(f"{name}: required")
                 return ""
             value = default
+            self.note(name, value, False)
+        else:
+            self.note(name, value, True)
         if pattern is not None and not pattern.fullmatch(value):
             self.errors.append(f"{name}: invalid format")
         if choices is not None and value not in choices:
@@ -146,7 +168,9 @@ class _Env:
     def int_(self, name: str, default: int, lo: int, hi: int) -> int:
         value = self.raw(name)
         if value is None or value == "":
+            self.note(name, default, False)
             return default
+        self.note(name, value, True)
         try:
             parsed = int(value)
         except ValueError:
@@ -159,7 +183,9 @@ class _Env:
     def float_(self, name: str, default: float, lo: float, hi: float) -> float:
         value = self.raw(name)
         if value is None or value == "":
+            self.note(name, default, False)
             return default
+        self.note(name, value, True)
         try:
             parsed = float(value)
         except ValueError:
@@ -172,7 +198,9 @@ class _Env:
     def bool_(self, name: str, default: bool) -> bool:
         value = self.raw(name)
         if value is None or value == "":
+            self.note(name, str(default).lower(), False)
             return default
+        self.note(name, value, True)
         lowered = value.lower()
         if lowered in {"1", "true", "yes", "on"}:
             return True
@@ -189,13 +217,29 @@ class _Env:
         return path
 
 
-def _parse_bind(env: _Env) -> tuple[str, int]:
-    bind = env.str_("WEB_BIND", "127.0.0.1:8080")
+def _parse_bind(env: _Env) -> tuple[str, tuple[str, ...], int]:
+    """Parse ``WEB_BIND`` (``host:port``) into ``(raw, hosts, port)``.
+
+    ``*`` (or ``dual``) binds every interface on both IPv4 and IPv6; ``localhost`` binds both
+    loopbacks. Python's ``::`` is IPv6-only, so dual stack means one socket per family.
+    Otherwise ``host`` must be an IPv4/IPv6 literal (single family).
+    """
+    bind = env.str_("WEB_BIND", DEFAULT_WEB_BIND)
     host, sep, port_s = bind.rpartition(":")
+    host = host.strip("[]")
     if not sep or not host or not port_s.isdigit() or not 1 <= int(port_s) <= 65535:
         env.errors.append("WEB_BIND: must be host:port")
-        return "127.0.0.1", 8080
-    return host.strip("[]"), int(port_s)
+        return bind, ("127.0.0.1", "::1"), 8080
+    if host in {"*", "dual"}:
+        return bind, ("0.0.0.0", "::"), int(port_s)  # noqa: S104 - opt-in, documented
+    if host == "localhost":
+        return bind, ("127.0.0.1", "::1"), int(port_s)
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        env.errors.append("WEB_BIND: host must be *, localhost or an IPv4/IPv6 address")
+        return bind, ("127.0.0.1", "::1"), int(port_s)
+    return bind, (host,), int(port_s)
 
 
 def load(env: Mapping[str, str] | None = None, *, require_ssh: bool = True) -> Config:
@@ -225,7 +269,7 @@ def load(env: Mapping[str, str] | None = None, *, require_ssh: bool = True) -> C
     if not block_actions:
         e.errors.append("BLOCK_ACTIONS: must list at least one action")
 
-    web_host, web_port = _parse_bind(e)
+    web_bind, web_hosts, web_port = _parse_bind(e)
 
     cfg = Config(
         tz=tz,
@@ -267,10 +311,13 @@ def load(env: Mapping[str, str] | None = None, *, require_ssh: bool = True) -> C
         week_mode=e.str_("WEEK_MODE", "rolling", choices=("rolling", "calendar")),
         ui_refresh_seconds=e.int_("UI_REFRESH_SECONDS", 5, 1, 3600),
         web_enabled=e.bool_("WEB_ENABLED", False),
-        web_host=web_host,
+        web_bind=web_bind,
+        web_hosts=web_hosts,
         web_port=web_port,
+        web_public_url=e.str_("WEB_PUBLIC_URL", "", _SAFE_URL).rstrip("/"),
         log_level=e.str_("LOG_LEVEL", "INFO", choices=("DEBUG", "INFO", "WARNING", "ERROR")),
         run_dir=Path(e.str_("RUN_DIR", "/tmp/blocktop")),  # noqa: S108 - tmpfs in container
+        settings=tuple((k, v, src) for k, (v, src) in e.seen.items()),
     )
     if e.errors:
         raise ConfigError("invalid configuration:\n  - " + "\n  - ".join(e.errors))

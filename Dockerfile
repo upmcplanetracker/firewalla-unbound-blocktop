@@ -44,6 +44,12 @@ COPY --from=build /opt/venv /opt/venv
 COPY --from=build /app/blocktop /app/blocktop
 COPY --from=build /app/blocktop.sh /usr/local/bin/blocktop
 
+# Build identity, shown in the startup summary (late, so it never busts the layer cache).
+ARG BUILD_REF=unknown
+ARG BUILD_SHA=unknown
+ENV BLOCKTOP_BUILD_REF=$BUILD_REF \
+    BLOCKTOP_BUILD_SHA=$BUILD_SHA
+
 ENV PATH=/opt/venv/bin:$PATH \
     PYTHONPATH=/app \
     PYTHONUNBUFFERED=1 \

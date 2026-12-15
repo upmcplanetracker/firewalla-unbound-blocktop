@@ -74,7 +74,8 @@ All values are checked at startup. Bad config stops the container with exit code
 | `WEEK_MODE` | `rolling` | `calendar` = this week, starting Monday 00:00 local time |
 | `UI_REFRESH_SECONDS` | `5` | The UI only reads the database; it never contacts the Firewalla |
 | `WEB_ENABLED` | `false` | Serve the TUI over HTTP (textual-serve) |
-| `WEB_BIND` | `127.0.0.1:8080` | Inside a container, use `0.0.0.0:8080` and publish to `127.0.0.1` on the host. There is no built-in login; put an authenticating reverse proxy in front if you expose it |
+| `WEB_BIND` | `localhost:8080` | `host:port`. `*` = all interfaces on IPv4 **and** IPv6 (one socket per family), `localhost` = `127.0.0.1` + `::1`, or a single IPv4/IPv6 literal. In a container use `*:8080` and limit exposure with `PublishPort` / `ports` (publish `127.0.0.1` and `[::1]`). A family the container can't bind (IPv6 off) is skipped with a warning; a single explicit address that fails stops startup. No built-in login: put an authenticating reverse proxy in front if you expose it |
+| `WEB_PUBLIC_URL` | _(empty)_ | Only for a fixed external URL (e.g. `https://blocktop.example` behind a TLS proxy). Normally unset: the page builds its websocket URL from the address the browser used (`X-Forwarded-Proto` honoured) |
 | `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING` or `ERROR` |
 
 ## Keys
@@ -90,3 +91,7 @@ All values are checked at startup. Bad config stops the container with exit code
 | `Enter` | On a site row: expand or collapse it. On a domain row: drill down: per-window counts, 24 h hourly sparkline, matching blocklist zone, query types |
 | `p` / `e` / `?` / `q` | Pause · export CSV+JSON to `/data/db/exports` · help · quit |
 | Live window: `f` / `/` / `Esc` | Follow mode · filter · back |
+
+## Startup summary
+
+On every container start `blocktop supervise` logs (`podman logs blocktop`): version, image ref and commit, architecture (`amd64`/`arm64`), Python/Textual/OpenSSH versions, uid/gid, **every variable with its effective value** (`*` = set, blank = default, `f` = read from a `*_FILE`; secret-looking names are masked and file contents are never printed), and, when `WEB_ENABLED=true`, each web address with whether it bound, e.g. `IPv4: http://0.0.0.0:8080 listening` / `IPv6: http://[::]:8080 SKIPPED (…)`. Host-side exposure is whatever `PublishPort` / `ports` says; the container can't see that.

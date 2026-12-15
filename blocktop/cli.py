@@ -17,7 +17,7 @@ import sys
 import threading
 import time
 
-from blocktop import config
+from blocktop import config, startup
 
 HEALTH_MAX_AGE = 60
 _RESTART_BACKOFF_MAX = 60
@@ -59,6 +59,8 @@ def _supervise() -> int:
     cfg = _load(require_ssh=True)
     _logging(cfg.log_level)
     log = logging.getLogger("blocktop.supervise")
+    if startup.report(cfg, log) is not None:
+        return 2
     stop = threading.Event()
     children: dict[str, subprocess.Popen[bytes]] = {}
     commands = {"daemon": [sys.executable, "-m", "blocktop", "daemon"]}
@@ -118,11 +120,36 @@ def _daemon() -> int:
 def _web() -> int:
     cfg = _load(require_ssh=False)
     _logging(cfg.log_level)
+    log = logging.getLogger("blocktop.web")
     from textual_serve.server import Server  # noqa: PLC0415
 
-    Server(
-        f"{sys.executable} -m blocktop ui", host=cfg.web_host, port=cfg.web_port, title="blocktop"
-    ).serve()
+    hosts, skipped = startup.usable_hosts(cfg)
+    for b in skipped:
+        log.warning("%s %s not available (%s); skipped", b.family, b.host, b.reason)
+    if not hosts:
+        log.error("no usable WEB_BIND address")
+        return 2
+
+    class _Serve(Server):
+        """Build the browser's websocket URL from the request, not the bind address."""
+
+        async def handle_index(self, request):  # type: ignore[no-untyped-def]
+            if not cfg.web_public_url:
+                proto = request.headers.get("X-Forwarded-Proto", request.scheme)
+                self.public_url = f"{'https' if proto == 'https' else 'http'}://{request.host}"
+            return await super().handle_index(request)
+
+    server = _Serve(
+        f"{sys.executable} -m blocktop ui",
+        host=hosts[0],
+        port=cfg.web_port,
+        title="blocktop",
+        public_url=cfg.web_public_url or None,
+    )
+    # textual-serve passes ``host`` straight to aiohttp, which accepts a list of hosts
+    # (one socket per address): that is how both IPv4 and IPv6 are served.
+    server.host = hosts  # type: ignore[assignment]
+    server.serve()
     return 0
 
 
