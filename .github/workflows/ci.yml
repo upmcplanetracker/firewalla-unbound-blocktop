@@ -77,15 +77,25 @@ jobs:
           docker run --rm --user 1000:1000 --read-only --tmpfs /tmp --cap-drop ALL \
             --security-opt no-new-privileges --entrypoint sh blocktop:scan \
             -c 'id -u && id -g && touch /data/db/w /data/logs/w && ssh -V && getent passwd 1000'
-      - name: Trivy scan
+      - name: Trivy scan (gate, readable log)
         uses: aquasecurity/trivy-action@v0.36.0  # post-CVE-2026-33634 release; pin to SHA
         with:
           image-ref: blocktop:scan
           severity: CRITICAL,HIGH
           ignore-unfixed: true
+          format: table
           exit-code: "1"
+      - name: Trivy SARIF
+        if: always()
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: blocktop:scan
+          severity: CRITICAL,HIGH,MEDIUM
+          ignore-unfixed: true
           format: sarif
           output: trivy.sarif
+          exit-code: "0"
+          skip-setup-trivy: true
       - name: Upload Trivy results
         if: always() && hashFiles('trivy.sarif') != ''
         uses: github/codeql-action/upload-sarif@v3

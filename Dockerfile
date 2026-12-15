@@ -11,8 +11,10 @@ ENV PIP_NO_CACHE_DIR=1 \
     PYTHONDONTWRITEBYTECODE=1
 WORKDIR /src
 COPY requirements.txt ./
-RUN python -m venv /opt/venv \
- && /opt/venv/bin/pip install --require-hashes --no-deps --only-binary=:all: -r requirements.txt
+# venv without pip: the runtime image ships no package installer.
+RUN python -m venv --without-pip /opt/venv \
+ && python -m pip --python /opt/venv/bin/python install \
+      --require-hashes --no-deps --only-binary=:all: -r requirements.txt
 COPY blocktop /app/blocktop
 RUN /opt/venv/bin/python -m compileall -q /app /opt/venv \
  && printf '#!/bin/sh\nexec /opt/venv/bin/python -m blocktop "$@"\n' > /app/blocktop.sh \
@@ -30,6 +32,7 @@ LABEL org.opencontainers.image.title="blocktop" \
 RUN apt-get update \
  && apt-get install -y --no-install-recommends openssh-client \
  && rm -rf /var/lib/apt/lists/* \
+ && python -m pip uninstall -y -q pip \
  && groupadd --gid 1000 blocktop \
  && useradd --uid 1000 --gid 1000 --no-create-home --home-dir /tmp \
       --shell /usr/sbin/nologin blocktop \
