@@ -20,10 +20,21 @@ from textual.widgets import ContentSwitcher, DataTable, Footer, Input, Sparkline
 from blocktop.allow import allow_commands
 from blocktop.config import Config
 from blocktop.store import QueryStats
-from blocktop.ui.data import STATUS_STYLE, Reader, ago, bar, collapse, fmt_local, truncate
+from blocktop.ui.data import (
+    STATUS_STYLE,
+    Cooldown,
+    Reader,
+    ago,
+    bar,
+    collapse,
+    fmt_local,
+    truncate,
+)
 from blocktop.windows import human_span
 
 PULL_WAIT_SECONDS = 60  # how long `r` waits for the daemon before giving up
+PULL_KEY_COOLDOWN = 5.0  # `r` presses within this many seconds are ignored (daemon gap is 5 s)
+EXPORT_KEY_COOLDOWN = 2.0  # `e` presses within this many seconds are ignored
 MAX_CHILDREN = 15  # subdomain rows shown per expanded site
 VIEWS = {
     "domains": "1 Domains",
@@ -81,7 +92,8 @@ class HelpScreen(ModalScreen[None]):
     TEXT = """[b]blocktop keys[/b]
 
   1 2 3 4 5  Domains · Clients · TLDs · Health · New
-  r          Pull now (stays on this view, refreshes when done)
+  r          Pull now (stays on this view, refreshes when done;
+             extra presses are ignored until it finishes)
   L          Open the Live window
   /          Filter domains (Esc clears)
   x          Expand / collapse every site into its subdomains (tree)
@@ -178,6 +190,7 @@ class LiveScreen(Screen[None]):
         self.reader = reader
         self.following_until = 0
         self._bt_follow_timer: object | None = None
+        self._bt_pull_cooldown = Cooldown(PULL_KEY_COOLDOWN)
 
     def compose(self) -> ComposeResult:
         """Live body."""
@@ -249,9 +262,13 @@ class LiveScreen(Screen[None]):
         self.refresh_live()
 
     def action_pull(self) -> None:
-        """Manual pull."""
+        """Manual pull; repeat presses within :data:`PULL_KEY_COOLDOWN` are ignored."""
+        if not self._bt_pull_cooldown.ready():
+            return
         if not self.reader.request_pull("manual"):
             self.notify("database not initialised yet", severity="warning")
+            return
+        self.notify("pull requested")
 
     def action_follow(self) -> None:
         """Toggle follow mode."""
@@ -328,6 +345,8 @@ class BlocktopApp(App[None]):
         self._bt_pull_base: tuple[int | None, int | None] = (None, None)
         self._bt_pull_deadline = 0
         self._bt_pull_timer: Timer | None = None
+        self._bt_pull_cooldown = Cooldown(PULL_KEY_COOLDOWN)
+        self._bt_export_cooldown = Cooldown(EXPORT_KEY_COOLDOWN)
         self.grouped = True  # Domains view: collapse to registrable sites by default
         self._bt_all_open = False  # global expand state
         self._bt_flipped: set[str] = set()  # sites whose state differs from the global one
@@ -616,7 +635,13 @@ class BlocktopApp(App[None]):
         self.action_view(keys[(keys.index(self.view) + 1) % len(keys)])
 
     def action_pull_now(self) -> None:
-        """Request a pull and stay on the current view; refresh when the daemon finishes it."""
+        """Request a pull and stay on the current view; refresh when the daemon finishes it.
+
+        While a requested pull is still pending, or within :data:`PULL_KEY_COOLDOWN` of the
+        last press, ``r`` does nothing: no duplicate request and no stacked notifications.
+        """
+        if self._bt_pull_timer is not None or not self._bt_pull_cooldown.ready():
+            return
         if not self.reader.request_pull("manual"):
             self.notify("database not initialised yet: is the daemon running?", severity="warning")
             return
@@ -624,8 +649,7 @@ class BlocktopApp(App[None]):
         self._bt_pull_base = (st.last_attempt, st.last_success)
         self._bt_pull_deadline = self.reader.now() + PULL_WAIT_SECONDS
         self.notify("pull requested")
-        if self._bt_pull_timer is None:
-            self._bt_pull_timer = self.set_interval(1, self._bt_poll_pull)
+        self._bt_pull_timer = self.set_interval(1, self._bt_poll_pull)
 
     def _bt_poll_pull(self) -> None:
         """Watch for the requested pull to finish, then refresh and report the outcome."""
@@ -709,7 +733,9 @@ class BlocktopApp(App[None]):
         self.refresh_data()
 
     def action_export(self) -> None:
-        """Write the current view to CSV and JSON under the exports dir."""
+        """Write the current view to CSV and JSON under the exports dir (rate-limited)."""
+        if not self._bt_export_cooldown.ready():
+            return
         if self.view not in {"domains", "tlds", "new"}:
             self.notify("export works in Domains, TLDs and New views", severity="warning")
             return

@@ -91,7 +91,7 @@ All values are checked at startup. Bad config stops the container with exit code
 | Key | Action |
 |---|---|
 | `1` `2` `3` `4` `5` / `Tab` | Domains · Clients (off in v1) · TLDs · Health · New (first blocked in the last `NEW_WINDOW_HOURS`) |
-| `r` | Pull now; stays on the current view and refreshes when the pull finishes |
+| `r` | Pull now; stays on the current view and refreshes when the pull finishes. Extra presses are ignored while it is pending (and for 5 s) |
 | `L` | Open the Live window (last 5 minutes; `r` and `f` work inside it) |
 | `/` | Filter by domain substring (`Esc` clears it) |
 | `x` | Expand / collapse every site into a subdomain tree (default: collapsed to the registrable site, e.g. `doubleclick.net`) |
