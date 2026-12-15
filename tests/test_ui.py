@@ -7,7 +7,7 @@ import time
 
 from blocktop import store
 from blocktop.ui.app import BlocktopApp, LiveScreen
-from blocktop.ui.data import bar, collapse, truncate
+from blocktop.ui.data import Cooldown, bar, collapse, truncate
 from tests.conftest import SAMPLE
 
 
@@ -129,3 +129,35 @@ async def test_new_view_stats_and_allow(make_env) -> None:  # type: ignore[no-un
         await pilot.pause()
     exports = list(env.cfg.export_dir.glob("blocktop-new-*.json"))
     assert len(exports) == 1
+
+
+def test_cooldown() -> None:
+    t = [100.0]
+    cd = Cooldown(5, clock=lambda: t[0])
+    assert cd.ready()
+    t[0] = 104.9
+    assert not cd.ready()
+    t[0] = 105.0
+    assert cd.ready()
+
+
+async def test_pull_key_mashing_requests_once(make_env) -> None:  # type: ignore[no-untyped-def]
+    env = make_env()
+    conn = env.conn()
+    env.puller(conn).pull()
+    app = BlocktopApp(env.cfg)
+    async with app.run_test(size=(160, 40)) as pilot:
+        await pilot.pause()
+        notes: list[str] = []
+        app.notify = lambda message, **_: notes.append(str(message))  # type: ignore[method-assign,assignment]
+        await pilot.press("r", "r", "r", "r", "r")
+        await pilot.pause()
+        assert notes == ["pull requested"]
+        await pilot.press("L")
+        await pilot.pause()
+        live = app.screen
+        live.notify = lambda message, **_: notes.append(str(message))  # type: ignore[method-assign,assignment]
+        await pilot.press("r", "r", "r")
+        assert notes == ["pull requested", "pull requested"]
+    rows = conn.execute("SELECT COUNT(*) FROM pull_requests").fetchone()[0]
+    assert rows == 1  # dashboard request still unclaimed: live request coalesced into it

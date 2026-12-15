@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -21,6 +22,23 @@ STATUS_STYLE = {
     "disk-low": "red",
     "breaker-open": "bold red",
 }
+
+
+class Cooldown:
+    """Rate-limits a key: :meth:`ready` is true at most once per ``seconds`` (monotonic)."""
+
+    def __init__(self, seconds: float, clock: Callable[[], float] = time.monotonic) -> None:
+        self.seconds = seconds
+        self.clock = clock
+        self._last: float | None = None
+
+    def ready(self) -> bool:
+        """Return ``True`` and start the cooldown if it has elapsed, else ``False``."""
+        now = self.clock()
+        if self._last is not None and now - self._last < self.seconds:
+            return False
+        self._last = now
+        return True
 
 
 def fmt_local(ts: int | None, tz: ZoneInfo, pattern: str = "%Y-%m-%d %H:%M %Z") -> str:
