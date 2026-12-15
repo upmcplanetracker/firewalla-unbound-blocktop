@@ -20,6 +20,11 @@ import shlex
 
 from blocktop.config import Config
 
+_ALLOW_LINE = re.compile(
+    r'^\s*local-zone:\s*"?(?P<name>[^"\s]+?)\.?"?\s+'
+    r"(?P<type>transparent|always_transparent|typetransparent)\s*(?:#.*)?$"
+)
+MAX_ALLOW_BYTES = 65536
 _SAFE_DOMAIN = re.compile(r"^(?!.*\.\.)[a-z0-9_-][a-z0-9_.-]{0,252}$")
 
 
@@ -44,3 +49,19 @@ def allow_commands(cfg: Config, domain: str) -> tuple[str, str] | None:
         'grep -qxF "$L" "$F" || echo "$L" >> "$F"'
     )
     return now, persistent
+
+
+def parse_allow_file(text: str) -> list[str]:
+    """Names allowed by ``local-zone: "<name>." transparent`` (and its variants) lines.
+
+    Lower-cased, trailing dot dropped, de-duplicated, in file order. Unrelated lines,
+    comments and other zone types are ignored.
+    """
+    names: list[str] = []
+    for line in text.splitlines():
+        m = _ALLOW_LINE.match(line)
+        if m:
+            name = m["name"].lower().rstrip(".")
+            if name and name not in names:
+                names.append(name)
+    return names

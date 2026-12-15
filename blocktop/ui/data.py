@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import time
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from zoneinfo import ZoneInfo
+
+from rich.text import Text
 
 from blocktop import store
 from blocktop.config import Config
@@ -39,6 +43,32 @@ class Cooldown:
             return False
         self._last = now
         return True
+
+
+TREND_UP = 1.25  # ▲ when at least +25% vs the previous period
+TREND_DOWN = 0.8  # ▼ when at most -20%
+
+
+def trend(n: int, prev: int | None) -> tuple[str, str]:
+    """``(symbol, style)`` comparing ``n`` with the previous period (``None`` = unknown)."""
+    if prev is None:
+        return "", ""
+    if prev == 0:
+        return "★", "cyan" if n else ""
+    if n >= prev * TREND_UP:
+        return "▲", "red"
+    if n <= prev * TREND_DOWN:
+        return "▼", "green"
+    return "", ""
+
+
+def count_cell(n: int, prev: int | None) -> Text:
+    """Count with an optional trend symbol (``prev=None`` shows none)."""
+    symbol, style = trend(n, prev)
+    cell = Text(f"{n:,}")
+    if symbol:
+        cell.append(f" {symbol}", style=style)
+    return cell
 
 
 def fmt_local(ts: int | None, tz: ZoneInfo, pattern: str = "%Y-%m-%d %H:%M %Z") -> str:
@@ -102,6 +132,7 @@ class Status:
     warnings: str | None
     stale: bool
     qstats: str | None = None  # last query-stats sampling outcome ("ok" / "error: …")
+    allow: str | None = None  # last ALLOW_FILE read outcome
 
 
 class Reader:
@@ -119,6 +150,12 @@ class Reader:
             except sqlite3.Error:
                 self._conn = None
         return self._conn
+
+    def close(self) -> None:
+        """Close the read-only connection, if open."""
+        if self._conn is not None:
+            self._conn.close()
+            self._conn = None
 
     @staticmethod
     def now() -> int:
@@ -149,6 +186,7 @@ class Reader:
             warnings=meta.get("last_warnings"),
             stale=stale,
             qstats=meta.get("qstats_status"),
+            allow=meta.get("allow_status"),
         )
 
     def windows(self) -> list[Window]:
@@ -199,12 +237,27 @@ class Reader:
         conn = self.conn()
         return store.query_stats(conn, since, self.cfg.source) if conn else None
 
+    def counts_between(self, start: int, end: int, view: str) -> Counter[str]:
+        """Previous-period counts for trend arrows (``domain``/``site``/``tld``)."""
+        conn = self.conn()
+        return store.counts_between(conn, start, end, view) if conn else Counter()
+
+    def allow_list(self) -> list[str]:
+        """Names in ``ALLOW_FILE`` as of the last pull."""
+        conn = self.conn()
+        raw = store.meta_get(conn, "allow_list") if conn else None
+        try:
+            names = json.loads(raw) if raw else []
+        except ValueError:
+            return []
+        return [str(n) for n in names] if isinstance(names, list) else []
+
     def history_start(self) -> int | None:
         """Earliest minute bucket held (how much baseline there is)."""
         conn = self.conn()
         return store.oldest_bucket(conn) if conn else None
 
-    def newly(self, substring: str) -> tuple[int, list[tuple[str, int, int]]]:
+    def newly(self, substring: str) -> tuple[int, list[tuple[str, int, int, int]]]:
         """``(since, rows)`` for the Newly blocked view."""
         since = self.now() - self.cfg.new_window_hours * 3600
         conn = self.conn()

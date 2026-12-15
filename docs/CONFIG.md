@@ -38,6 +38,21 @@ All values are checked at startup. Bad config stops the container with exit code
 |---|---|---|
 | `QSTATS_ENABLED` | `true` | Sample `unbound-control stats_noreset` on every pull for the block % and query rate. A failure is shown in Health and never fails the pull |
 | `ALLOW_FILE` | `/home/pi/.firewalla/config/unbound_local/00-blocktop-allow.conf` | Path used in the drill-down's persistent allow command. Must sort before your blocklist files |
+| `ALLOW_LIST_ENABLED` | `true` | Read `ALLOW_FILE` on every pull (first 64 KiB, read-only) and list its allows in Health. A missing file means nothing is allowed |
+
+## Alerts
+
+Off until `NOTIFY_URL` is set. Checked once a minute from the daemon's own status; nothing extra contacts the Firewalla.
+
+| Variable | Default | Notes |
+|---|---|---|
+| `NOTIFY_URL` | _(empty)_ | ntfy topic URL (`https://ntfy.sh/my-topic`, or your own server) or a webhook URL. `http(s)://` only |
+| `NOTIFY_KIND` | `ntfy` | `ntfy` (text POST with `Title`/`Priority`/`Tags`) or `webhook` (JSON `{key, title, message, state, source}`) |
+| `NOTIFY_TOKEN` | _(empty)_ | Sent as `Authorization: Bearer …`. Masked in the startup summary; prefer `NOTIFY_TOKEN_FILE` |
+| `NOTIFY_STALE_HOURS` | `3` | Alert when no pull has succeeded for this long (counted from daemon start if it never succeeded) |
+| `NOTIFY_COOLDOWN_HOURS` | `6` | Re-send an alert that is still active at most this often |
+
+Conditions: `stale`, `breaker` (circuit breaker open), `rotation` (checksum mismatch or `log_reopen` failed), `disk` (`MIN_FREE_MB` reached). Each sends once, reminds after the cooldown while still active, and sends one "resolved" message when it clears. A failed send is retried a minute later.
 
 ## Log handling on the Firewalla
 
@@ -83,6 +98,7 @@ All values are checked at startup. Bad config stops the container with exit code
 | `UI_REFRESH_SECONDS` | `5` | The UI only reads the database; it never contacts the Firewalla |
 | `WEB_ENABLED` | `false` | Serve the TUI over HTTP (textual-serve) |
 | `WEB_BIND` | `localhost:8080` | `host:port`. `*` = all interfaces on IPv4 **and** IPv6 (one socket per family), `localhost` = `127.0.0.1` + `::1`, or a single IPv4/IPv6 literal. In a container use `*:8080` and limit exposure with `PublishPort` / `ports` (publish `127.0.0.1` and `[::1]`). A family the container can't bind (IPv6 off) is skipped with a warning; a single explicit address that fails stops startup. No built-in login: put an authenticating reverse proxy in front if you expose it |
+| `API_ENABLED` | `true` | With `WEB_ENABLED=true`, also serve `GET /api/summary` on the web port (same exposure, no login). See [JSON API](#json-api) |
 | `WEB_PUBLIC_URL` | _(empty)_ | Only for a fixed external URL (e.g. `https://blocktop.example` behind a TLS proxy). Normally unset: the page builds its websocket URL from the address the browser used (`X-Forwarded-Proto` honoured) |
 | `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING` or `ERROR` |
 
@@ -94,6 +110,7 @@ All values are checked at startup. Bad config stops the container with exit code
 | `r` | Pull now; stays on the current view and refreshes when the pull finishes. Extra presses are ignored while it is pending (and for 5 s) |
 | `L` | Open the Live window (last 5 minutes; `r` and `f` work inside it) |
 | `/` | Filter by domain substring (`Esc` clears it) |
+| Trend marks | Next to each count: `▲` at least 25% more than the previous period of the same length, `▼` at least 20% fewer, `★` none before. Shown only once the database holds that whole previous period |
 | `x` | Expand / collapse every site into a subdomain tree (default: collapsed to the registrable site, e.g. `doubleclick.net`) |
 | `g` | Group by site / flat list of full domains |
 | `Enter` | On a site row: expand or collapse it. On a domain row: drill down: per-window counts, 24 h hourly sparkline, matching blocklist zone, query types, allow commands |
@@ -113,6 +130,25 @@ Off by default. The UI has **no login**: anyone who can reach the port sees your
 4. Firewall (if enabled): `sudo ufw allow from 192.168.1.0/24 to any port 8080 proto tcp`.
 
 Loopback only: publish `127.0.0.1:8080:8080` and `[::1]:8080:8080` instead (the default examples). Behind a reverse proxy with authentication, also set `WEB_PUBLIC_URL=https://blocktop.example`.
+
+## JSON API
+
+`GET /api/summary?top=N` (top-N per window, default 5, capped at `TOP_N`), served with the web UI. Read-only. Flat keys for dashboards: `status`, `stale`, `last_success`, `blocked_<window>`, `block_pct_<window>` (`null` until there are two query-stat samples), `new_domains`; plus `windows[]` (`key`, `title`, `since`, `blocked`, `block_pct`, `top[]`) and `query_stats`. Windows hidden by `DAYS_KEEP_DATA` are left out.
+
+gethomepage `customapi` example:
+
+```yaml
+- blocktop:
+    href: http://pihole1.lan:8083
+    widget:
+      type: customapi
+      url: http://pihole1.lan:8083/api/summary
+      refreshInterval: 60000
+      mappings:
+        - { field: blocked_24h, label: Blocked 24h, format: number }
+        - { field: block_pct_24h, label: Blocked, format: percent }
+        - { field: new_domains, label: New, format: number }
+```
 
 ## Startup summary
 

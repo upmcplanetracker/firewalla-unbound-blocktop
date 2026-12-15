@@ -224,3 +224,39 @@ Branch `feat/qstats-newly-allow`. Verified on the box: `unbound-control stats_no
 ### 15.4 Verification
 - Tests: stats parse, reset handling, ratio math (incl. duplicate cancellation), stats failure doesn't fail a pull, connectivity error still does, v1→v2 migration, `domains` maintenance + prune, newly-blocked query, unsafe-name guard, UI smoke for view 5 and drill `a`.
 - Live: `podman exec firewalla-blocktop blocktop` → Health shows `Queries`/`Blocked` lines after the first pull; `5` lists new domains; drill `a` → paste runtime command on the Firewalla, `dig @127.0.0.1 -p 8953 <domain>` resolves.
+
+## 16. v1.2: JSON API, trends, last seen, alerts, allow list (2026-12-15)
+Branch `feat/api-trends-alerts`.
+
+### 16.1 JSON API (`API_ENABLED=true`, needs `WEB_ENABLED=true`)
+- `GET /api/summary` on the web port (route added to textual-serve's aiohttp app). Read-only DB, queries run in a worker thread. No auth, same as the web UI.
+- Body: status (last success, next pull, stale), per window `{key, title, since, blocked, block_pct, top[]}`, flat keys for gethomepage `customapi` (`blocked_1h`, `blocked_24h`, `block_pct_24h`, `new_domains`, `status`), query stats. `?top=N` (0..TOP_N, default 5).
+
+### 16.2 Trend arrows
+- Each count is compared with the previous period of the same length (`[since - len, since)`), aggregated the same way (site / domain / TLD). `▲` ≥ +25%, `▼` ≤ −20%, `★` nothing before. Only when the DB holds that whole previous period; otherwise no arrows (no false "new").
+- New `store.counts_between(start, end, view)`: minute buckets at the ragged ends, daily rollup for whole UTC days in between.
+
+### 16.3 Last seen
+- New view gets a "Last blocked" column (`domains.last_seen`). Drill-down already shows last seen.
+
+### 16.4 Alerts (`NOTIFY_URL`, `NOTIFY_KIND=ntfy|webhook`, `NOTIFY_TOKEN`, `NOTIFY_STALE_HOURS=3`, `NOTIFY_COOLDOWN_HOURS=6`)
+- Daemon checks once a minute. Conditions: `stale` (no successful pull for `NOTIFY_STALE_HOURS`, also counted from daemon start when it never succeeded), `breaker` (circuit breaker open), `rotation` (checksum mismatch / `log_reopen` failed), `disk` (`disk-low`).
+- `alerts_sent(key, last_sent_utc)` dedups: re-sent at most every `NOTIFY_COOLDOWN_HOURS` while active; one "resolved" message when it clears.
+- ntfy: POST text with `Title`/`Priority`/`Tags`; webhook: POST JSON `{key, title, message, state, ts}`. Bearer `NOTIFY_TOKEN` if set (masked in the startup summary, `_FILE` supported). Stdlib `urllib`, 10 s timeout; send failures are logged and retried next minute, never break the loop.
+
+### 16.5 Allow list in Health (`ALLOW_LIST_ENABLED=true`)
+- Each pull reads `ALLOW_FILE` (`test -f … && head -c 65536 …`), read-only, failures isolated like query stats. Parsed `local-zone: "<name>" transparent|always_transparent|typetransparent` lines are stored in `meta` and listed in Health with undo hints; the drill-down says when a domain is already allowed.
+
+### 16.6 Verification
+- Tests: `/api/summary` via aiohttp test client; `counts_between` vs brute force across midnight; arrow thresholds and coverage guard; alert lifecycle (fire, cooldown, resolve) with a fake sender plus one real local HTTP round-trip for ntfy and webhook; allow-file parse and read; New view last-seen column.
+
+## 17. RPZ (next): local-zone, RPZ and mixed blocklists
+Goal: one build handles **local-zone only** (today), **RPZ only**, and **mixed** (some lists as local-zone files, some as RPZ zones), with no mode switch needed.
+
+- **Parser:** accept both line kinds always. Local-zone: current regex. RPZ: `info: rpz: applied [<rpz-log-name>] <client>@<port> <action> <qname>. <qtype> IN` (**format to confirm from a real sample**; older Unbound omits client/action, so the regex treats them as optional). `RPZ_ACTIONS` (default `nxdomain,nodata,drop,local-data`) decides which RPZ actions count as blocks; `passthru` / `cname` never do.
+- **Attribution:** RPZ lines carry the list name (`rpz-log-name`) → stored in the existing `list` column (true attribution). Local-zone lines stay `''` unless the planned index attributor (zone → list file) is on. Mixed state therefore shows a real list name for RPZ hits and `local-zone` for the rest.
+- **Dedup / counting:** unchanged key (domain, qtype, client), so a query logged twice by dnsmasq's double-forward still counts once whichever path blocked it. Need to confirm Unbound logs only one action per query when a name is in both a local-zone list and an RPZ zone (expected: local-zone answers first).
+- **UI:** list tag in the drill-down, a `6 Lists` view (top lists per window, share of blocks), `list` in exports and `/api/summary`.
+- **Allow helper:** RPZ hits get an RPZ-native allow (`<name> CNAME rpz-passthru.` in a local allow RPZ zone listed first) alongside the local-zone form; local-zone hits keep today's commands.
+- **Firewalla side (docs only, user applies):** `rpz:` clauses in an add-on conf under `unbound_local/` with `rpz-log: yes` and `rpz-log-name`; `module-config` must include `respip` (check Firewalla's template); compare RAM for large lists as RPZ vs local-zone on the Gold Plus.
+- **Before coding:** enable one small RPZ zone and capture ~20 real `rpz: applied` lines into `docs/samples/` (+ a mixed-hit check).

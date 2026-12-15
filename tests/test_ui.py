@@ -8,7 +8,7 @@ import time
 from blocktop import store
 from blocktop.ui.app import BlocktopApp, LiveScreen
 from blocktop.ui.data import Cooldown, bar, collapse, truncate
-from tests.conftest import SAMPLE
+from tests.conftest import SAMPLE, block_line
 
 
 def test_collapse_consecutive() -> None:
@@ -161,3 +161,43 @@ async def test_pull_key_mashing_requests_once(make_env) -> None:  # type: ignore
         assert notes == ["pull requested", "pull requested"]
     rows = conn.execute("SELECT COUNT(*) FROM pull_requests").fetchone()[0]
     assert rows == 1  # dashboard request still unclaimed: live request coalesced into it
+
+
+async def test_trends_last_seen_and_allow_list(make_env, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    allow = tmp_path / "00-allow.conf"
+    allow.write_text('server:\n    local-zone: "up.example." transparent\n')
+    env = make_env(DEDUP_SECONDS="0", ALLOW_FILE=str(allow))
+    now = int(time.time())
+    lines = [block_line(now - 7300, "old.example")]  # history reaches past the previous hour
+    lines += [block_line(now - 5000, "up.example", port=1)]
+    lines += [block_line(now - 600 - i, "up.example", port=i) for i in range(3)]
+    lines += [block_line(now - 4000 - i, "down.example", port=i) for i in range(5)]
+    lines += [block_line(now - 300, "down.example")]
+    env.append("".join(lines))
+    env.clock.now = now
+    conn = env.conn()
+    env.puller(conn).pull()
+
+    app = BlocktopApp(env.cfg)
+    async with app.run_test(size=(180, 40)) as pilot:
+        await pilot.press("g")  # flat domains
+        await pilot.pause()
+        t = app.query_one("#t-1h")
+        cells = {str(t.get_row_at(i)[1]): str(t.get_row_at(i)[2]) for i in range(t.row_count)}
+        assert cells == {"up.example": "3 ▲", "down.example": "1 ▼"}
+        assert all(
+            "▲" not in str(c) for c in app.query_one("#t-7d").get_column_at(2)
+        )  # no baseline
+        await pilot.press("4")
+        await pilot.pause()
+        assert "Allow list (1): up.example" in str(app.query_one("#health-summary").render())
+        await pilot.press("5")
+        await pilot.pause()
+        nt = app.query_one("#new-table")
+        assert len(nt.columns) == 6  # incl. Last blocked
+        await pilot.press("1")
+        await pilot.pause()
+        app.query_one("#t-1h").focus()
+        await pilot.press("enter")  # first row: up.example (3)
+        await pilot.pause()
+        assert "Already in ALLOW_FILE" in str(app.screen.query_one("#drill-allow").render())

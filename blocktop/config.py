@@ -29,6 +29,7 @@ _SAFE_NAME = re.compile(r"^[A-Za-z0-9._-]+$")
 _SAFE_HOST = re.compile(r"^[A-Za-z0-9.:-]+$")
 _SAFE_USER = re.compile(r"^[a-z_][a-z0-9_-]*$")
 _SAFE_SOURCE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+_SAFE_TOKEN = re.compile(r"[A-Za-z0-9._~+/=-]{0,512}")
 
 
 class ConfigError(Exception):
@@ -68,6 +69,13 @@ class Config:
     # Query stats / allow helper
     qstats_enabled: bool
     allow_file: str
+    allow_list_enabled: bool
+    # Alerts
+    notify_url: str
+    notify_kind: str
+    notify_token: str
+    notify_stale_hours: int
+    notify_cooldown_hours: int
     # Storage
     log_dir: Path
     db_path: Path
@@ -92,6 +100,7 @@ class Config:
     web_hosts: tuple[str, ...]
     web_port: int
     web_public_url: str
+    api_enabled: bool
     # Misc
     log_level: str
     run_dir: Path = field(default=Path("/tmp/blocktop"))  # noqa: S108 - tmpfs in container
@@ -304,6 +313,12 @@ def load(env: Mapping[str, str] | None = None, *, require_ssh: bool = True) -> C
         remote_delete=e.bool_("REMOTE_DELETE", True),
         qstats_enabled=e.bool_("QSTATS_ENABLED", True),
         allow_file=e.str_("ALLOW_FILE", DEFAULT_ALLOW_FILE, _SAFE_REMOTE_PATH),
+        allow_list_enabled=e.bool_("ALLOW_LIST_ENABLED", True),
+        notify_url=e.str_("NOTIFY_URL", "", _SAFE_URL).rstrip("/"),
+        notify_kind=e.str_("NOTIFY_KIND", "ntfy", choices=("ntfy", "webhook")),
+        notify_token=e.str_("NOTIFY_TOKEN", "", _SAFE_TOKEN),
+        notify_stale_hours=e.int_("NOTIFY_STALE_HOURS", 3, 1, 168),
+        notify_cooldown_hours=e.int_("NOTIFY_COOLDOWN_HOURS", 6, 1, 168),
         log_dir=Path(e.str_("LOG_DIR", "/data/logs")),
         db_path=Path(e.str_("DB_PATH", "/data/db/blocktop.db")),
         days_keep_data=e.int_("DAYS_KEEP_DATA", 30, 1, 365),
@@ -323,6 +338,7 @@ def load(env: Mapping[str, str] | None = None, *, require_ssh: bool = True) -> C
         web_hosts=web_hosts,
         web_port=web_port,
         web_public_url=e.str_("WEB_PUBLIC_URL", "", _SAFE_URL).rstrip("/"),
+        api_enabled=e.bool_("API_ENABLED", True),
         log_level=e.str_("LOG_LEVEL", "INFO", choices=("DEBUG", "INFO", "WARNING", "ERROR")),
         run_dir=Path(e.str_("RUN_DIR", "/tmp/blocktop")),  # noqa: S108 - tmpfs in container
         settings=tuple((k, v, src) for k, (v, src) in e.seen.items()),

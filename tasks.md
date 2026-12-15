@@ -1,14 +1,15 @@
 # tasks.md — firewalla-unbound-blocktop
 
-v1 (plan.md §12/§14) shipped as v1.0.1. Current work: plan.md §15. Branch: `feat/qstats-newly-allow`. Never push to `main`.
+Done: v1 (§12/§14), v1.1 (§15). Current: plan.md §16. Branch: `feat/api-trends-alerts`. Never push to `main`.
 
-- [x] §15 plan written; box check: `stats_noreset` works (`total.num.queries`, `total.num.cachehits`)
-- [x] config: `QSTATS_ENABLED`, `NEW_WINDOW_HOURS`, `ALLOW_FILE`
-- [x] store: schema v2 (`qstats`, `raw_blocks`, `domains`), migration + backfill, prune, queries
-- [x] parse: per-minute raw block counts (incl. duplicates)
-- [x] remote: `stats()` via shared `unbound-control` builder
-- [x] pull: sample before `find`; failure isolation
-- [x] UI: Health stats lines, % in column titles, view `5 New`, drill-down allow commands + `a`
-- [x] tests (§15.4) + ruff/mypy green
-- [x] docs: CONFIG.md (vars, keys), ARCHITECTURE.md (tables), FIREWALLA.md (commands table, allow note), .env.example
-- [ ] PR `feat/qstats-newly-allow` → `main`
+- [x] §16 plan + §17 RPZ design (local-zone / RPZ / mixed)
+- [x] config: `API_ENABLED`, `NOTIFY_*`, `ALLOW_LIST_ENABLED`
+- [x] store: `counts_between`, `newly_blocked` last seen
+- [x] alerts.py + daemon hook
+- [x] remote/pull: read `ALLOW_FILE`; allow.py parser
+- [x] api.py + web route
+- [x] UI: trend arrows, New "Last blocked", Health allow list, drill "already allowed"
+- [x] tests (§16.6) + ruff/mypy
+- [x] docs: CONFIG, ARCHITECTURE, FIREWALLA, SECURITY, .env.example
+- [ ] PR → `main`
+- [ ] §17 RPZ: needs real `rpz: applied` sample lines first

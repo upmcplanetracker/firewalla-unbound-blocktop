@@ -46,6 +46,7 @@ Every command runs as `pi` over SSH and is built only from validated settings.
 | When | Command |
 |---|---|
 | Every pull (`QSTATS_ENABLED=true`) | `LD_LIBRARY_PATH=$U $U/unbound-control -c $U/unbound.conf stats_noreset` (read-only; counters are not reset) |
+| Every pull (`ALLOW_LIST_ENABLED=true`) | `if test -f <ALLOW_FILE>; then head -c 65536 -- <ALLOW_FILE>; fi` (read-only) |
 | Every pull | `find /log/blocktop -maxdepth 1 -type f -name 'blocks.log*' -printf '%i %s %f\n'` |
 | Every pull | `dd if=… iflag=skip_bytes,count_bytes skip=<offset> count=<n>` (reads only the new bytes) |
 | Small files only | `head -c <n> … \| sha256sum` (detects a reused inode) |
