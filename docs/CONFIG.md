@@ -104,6 +104,7 @@ Conditions: `stale`, `breaker` (circuit breaker open), `rotation` (checksum mism
 |---|---|---|
 | `TZ` | `UTC` | Time zone for display. Storage is always UTC |
 | `TOP_N` | `20` | |
+| `LOOKUP_URL` | `https://www.talosintelligence.com/reputation_center/lookup?search={domain}` | Reputation lookup for `o` and the drill-down links. Any `http(s)` URL with `{domain}`, e.g. `https://www.virustotal.com/gui/domain/{domain}`; `off` disables |
 | `NEW_WINDOW_HOURS` | `24` | New view: domains first blocked within this many hours (1–168) |
 | `WEEK_MODE` | `rolling` | `calendar` = this week, starting Monday 00:00 local time |
 | `UI_REFRESH_SECONDS` | `5` | The UI only reads the database; it never contacts the Firewalla |
@@ -118,6 +119,8 @@ Conditions: `stale`, `breaker` (circuit breaker open), `rotation` (checksum mism
 | Key | Action |
 |---|---|
 | `1` … `6` / `Tab` | Domains · Clients (off in v1) · TLDs · Health · New (first blocked in the last `NEW_WINDOW_HOURS`) · Lists (blocks per blocklist) |
+| `o` | Look up the highlighted site or domain (`LOOKUP_URL`, default Cisco Talos). Web UI: opens a new tab. Terminal: copies the link (OSC 52) and shows it, since the container has no browser |
+| Drill-down: links / `o` | One clickable lookup link per level (`a.b.nytimes.com` · `b.nytimes.com` · `nytimes.com`); `o` opens the full name |
 | `t` | Blocklist tag on each domain in the flat Domains view (`g`) |
 | `r` | Pull now; stays on the current view and refreshes when the pull finishes. Extra presses are ignored while it is pending (and for 5 s) |
 | `L` | Open the Live window (last 5 minutes; `r` and `f` work inside it) |

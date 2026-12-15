@@ -7,7 +7,7 @@ import csv
 import json
 from collections import Counter
 from datetime import datetime
-from typing import ClassVar
+from typing import ClassVar, cast
 from zoneinfo import ZoneInfo
 
 from rich.text import Text
@@ -15,6 +15,7 @@ from textual import on
 from textual.app import App, ComposeResult
 from textual.binding import Binding, BindingType
 from textual.containers import Grid, Vertical, VerticalScroll
+from textual.content import Content
 from textual.css.query import NoMatches
 from textual.screen import ModalScreen, Screen
 from textual.timer import Timer
@@ -22,6 +23,7 @@ from textual.widgets import ContentSwitcher, DataTable, Footer, Input, Sparkline
 
 from blocktop.allow import allow_commands
 from blocktop.config import Config
+from blocktop.lookup import lookup_chain, lookup_url
 from blocktop.store import UNLISTED, ListFileRow, QueryStats
 from blocktop.ui.data import (
     STATUS_STYLE,
@@ -53,6 +55,17 @@ PCT_MIN_COVERAGE = 0.9  # show a window's block % only if stats cover this much 
 
 
 MAX_ALLOW_SHOWN = 12
+
+
+def lookup_links(template: str, domain: str) -> Content:
+    """Clickable ``Look up:`` links for the domain and each parent up to its site."""
+    parts = ["Look up (click, or o for the first): "]
+    for i, name in enumerate(lookup_chain(domain)):
+        if lookup_url(template, name) is None:
+            continue
+        parts.append(" · " if i else "")
+        parts.append(f"[@click=app.lookup({name!r})][u]{name}[/u][/]")
+    return Content.from_markup("".join(parts))
 
 
 def legend_text() -> Text:
@@ -181,6 +194,9 @@ class HelpScreen(ModalScreen[None]):
              (drill-down: a copies the allow commands)
   p          Pause / resume auto-refresh
   e          Export current view (CSV + JSON)
+  o          Look up the highlighted site/domain (LOOKUP_URL, default Cisco
+             Talos): new browser tab in the web UI, link copied in a terminal.
+             The drill-down has a clickable link for each level
   ?          This help
   q          Quit
 
@@ -214,6 +230,7 @@ class DrillScreen(ModalScreen[None]):
     BINDINGS: ClassVar[list[BindingType]] = [
         Binding("escape,q", "dismiss", "Close"),
         Binding("a", "copy_allow", "Copy allow commands"),
+        Binding("o", "lookup_domain", "Look up"),
     ]
 
     def __init__(self, reader: Reader, domain: str) -> None:
@@ -246,6 +263,8 @@ class DrillScreen(ModalScreen[None]):
             if cfg.lists_enabled:
                 yield Static(self._bt_lists_text([z for z, _n in d.zones[:4]]), id="drill-lists")
             yield Static("Query types: " + ", ".join(f"{q} {n}" for q, n in d.qtypes[:8]))
+            if cfg.lookup_url:
+                yield Static(lookup_links(cfg.lookup_url, self.domain), id="drill-lookup")
             yield Static(self._bt_allow_text(), id="drill-allow")
 
     def _bt_lists_text(self, zones: list[str]) -> Text:
@@ -286,6 +305,10 @@ class DrillScreen(ModalScreen[None]):
         t.append(persistent, style="green")
         t.append("\n[a] copy both", style="dim")
         return t
+
+    def action_lookup_domain(self) -> None:
+        """Open the reputation lookup for this domain (``o``)."""
+        cast("BlocktopApp", self.app).action_lookup(self.domain)
 
     def action_copy_allow(self) -> None:
         """Copy both allow commands to the clipboard (OSC 52)."""
@@ -456,6 +479,7 @@ class BlocktopApp(App[None]):
         Binding("5", "view('new')", "New", show=False),
         Binding("6", "view('lists')", "Lists", show=False),
         Binding("t", "tags", "List tags", show=False),
+        Binding("o", "lookup_row", "Look up"),
         Binding("tab", "next_view", "Next view", show=False),
         Binding("escape", "clear_filter", "Clear", show=False),
     ]
@@ -961,6 +985,29 @@ class BlocktopApp(App[None]):
         self._bt_all_open = not self._bt_all_open
         self._bt_flipped.clear()
         self.refresh_data()
+
+    def action_lookup(self, domain: str) -> None:
+        """Open ``LOOKUP_URL`` for ``domain``: new browser tab in the web UI; in a terminal the
+        link is copied (OSC 52) and shown, since the container has no browser."""
+        url = lookup_url(self.cfg.lookup_url, domain)
+        if url is None:
+            self.notify("lookups are off (LOOKUP_URL) or the name is unusual", severity="warning")
+            return
+        if self.is_web:
+            self.open_url(url, new_tab=True)
+            return
+        self.copy_to_clipboard(url)
+        self.notify(f"link copied: {url}", timeout=8)
+
+    def action_lookup_row(self) -> None:
+        """``o``: look up the highlighted site or domain in the focused table."""
+        table = self.focused if isinstance(self.focused, DataTable) else None
+        key = self._bt_cursor_key(table) if table is not None else None
+        kind, _, name = (key or "").partition(":")
+        if kind in {"s", "d"} and name:
+            self.action_lookup(name)
+        else:
+            self.notify("highlight a site or domain first", severity="warning")
 
     def action_tags(self) -> None:
         """Toggle blocklist tags on rows of the flat Domains view."""

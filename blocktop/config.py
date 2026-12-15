@@ -21,6 +21,7 @@ DEFAULT_BLOCK_ACTIONS = (
     "always_null,always_nxdomain,always_refuse,always_deny,refuse,deny,inform_deny"
 )
 DEFAULT_WEB_BIND = "localhost:8080"
+DEFAULT_LOOKUP_URL = "https://www.talosintelligence.com/reputation_center/lookup?search={domain}"
 DEFAULT_LIST_DIR = "/home/pi/.firewalla/config/unbound_local"
 DEFAULT_ALLOW_FILE = "/home/pi/.firewalla/config/unbound_local/00-blocktop-allow.conf"
 _SECRET_NAME = re.compile(r"PASS|SECRET|TOKEN", re.IGNORECASE)
@@ -31,6 +32,10 @@ _SAFE_HOST = re.compile(r"^[A-Za-z0-9.:-]+$")
 _SAFE_USER = re.compile(r"^[a-z_][a-z0-9_-]*$")
 _SAFE_SOURCE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 _SAFE_GLOB = re.compile(r"[A-Za-z0-9*?._-]{1,64}")
+# http(s) URL template containing {domain}; "off" (or "none") disables lookups.
+_SAFE_LOOKUP = re.compile(
+    r"off|none|https?://[A-Za-z0-9.:\[\]-]+(/[A-Za-z0-9._~/?=&%+:,-]*)?\{domain\}[A-Za-z0-9._~/?=&%+:,-]*"
+)
 _SAFE_TOKEN = re.compile(r"[A-Za-z0-9._~+/=-]{0,512}")
 
 
@@ -108,6 +113,7 @@ class Config:
     web_port: int
     web_public_url: str
     api_enabled: bool
+    lookup_url: str
     # Misc
     log_level: str
     run_dir: Path = field(default=Path("/tmp/blocktop"))  # noqa: S108 - tmpfs in container
@@ -263,6 +269,12 @@ def _parse_bind(env: _Env) -> tuple[str, tuple[str, ...], int]:
     return bind, (host,), int(port_s)
 
 
+def _lookup(env: _Env) -> str:
+    """``LOOKUP_URL`` template, or ``""`` when set to ``off``/``none``."""
+    value = env.str_("LOOKUP_URL", DEFAULT_LOOKUP_URL, _SAFE_LOOKUP)
+    return "" if value in {"off", "none"} else value
+
+
 def load(env: Mapping[str, str] | None = None, *, require_ssh: bool = True) -> Config:
     """Build a :class:`Config` from ``env`` (defaults to ``os.environ``).
 
@@ -350,6 +362,7 @@ def load(env: Mapping[str, str] | None = None, *, require_ssh: bool = True) -> C
         web_port=web_port,
         web_public_url=e.str_("WEB_PUBLIC_URL", "", _SAFE_URL).rstrip("/"),
         api_enabled=e.bool_("API_ENABLED", True),
+        lookup_url=_lookup(e),
         log_level=e.str_("LOG_LEVEL", "INFO", choices=("DEBUG", "INFO", "WARNING", "ERROR")),
         run_dir=Path(e.str_("RUN_DIR", "/tmp/blocktop")),  # noqa: S108 - tmpfs in container
         settings=tuple((k, v, src) for k, (v, src) in e.seen.items()),
