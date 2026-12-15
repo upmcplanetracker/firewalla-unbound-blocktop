@@ -20,6 +20,7 @@ from blocktop.config import Config
 from blocktop.ui.data import STATUS_STYLE, Reader, ago, bar, collapse, fmt_local, truncate
 
 PULL_WAIT_SECONDS = 60  # how long `r` waits for the daemon before giving up
+MAX_CHILDREN = 15  # subdomain rows shown per expanded site
 VIEWS = {"domains": "1 Domains", "clients": "2 Clients", "tlds": "3 TLDs", "health": "4 Health"}
 NARROW = 120
 
@@ -59,7 +60,9 @@ class HelpScreen(ModalScreen[None]):
   r          Pull now (stays on this view, refreshes when done)
   L          Open the Live window
   /          Filter domains (Esc clears)
-  Enter      Drill down into the selected domain
+  x          Expand / collapse every site into its subdomains (tree)
+  g          Group by site / flat list of full domains
+  Enter      On a site: expand or collapse it. On a domain: drill down
   p          Pause / resume auto-refresh
   e          Export current view (CSV + JSON)
   ?          This help
@@ -249,6 +252,8 @@ class BlocktopApp(App[None]):
         Binding("L", "live", "Live"),
         Binding("slash", "filter", "Filter"),
         Binding("p", "pause", "Pause"),
+        Binding("x", "expand", "Expand"),
+        Binding("g", "group", "Group"),
         Binding("e", "export", "Export"),
         Binding("question_mark", "help", "Help"),
         Binding("1", "view('domains')", "Domains", show=False),
@@ -270,6 +275,9 @@ class BlocktopApp(App[None]):
         self._bt_pull_base: tuple[int | None, int | None] = (None, None)
         self._bt_pull_deadline = 0
         self._bt_pull_timer: Timer | None = None
+        self.grouped = True  # Domains view: collapse to registrable sites by default
+        self._bt_all_open = False  # global expand state
+        self._bt_flipped: set[str] = set()  # sites whose state differs from the global one
 
     # -------------------------------------------------------------- layout
 
@@ -284,7 +292,7 @@ class BlocktopApp(App[None]):
                 for w in self.reader.windows():
                     with Vertical(classes="col", id=f"c-{w.key}"):
                         table: DataTable[object] = DataTable(id=f"t-{w.key}", cursor_type="row")
-                        table.add_columns("#", "Domain", "Count", "")
+                        table.add_columns("#", "Site / domain", "Count", "")
                         yield table
             yield VerticalScroll(
                 Static(
@@ -352,33 +360,98 @@ class BlocktopApp(App[None]):
         elif self.view == "health":
             self._bt_refresh_health()
 
+    def _bt_is_open(self, site: str) -> bool:
+        return self._bt_all_open != (site in self._bt_flipped)
+
     def _bt_refresh_tops(self) -> None:
         wins = self.reader.windows()
         grid = self.query_one("#tops", Grid)
         cols = max(1, int(grid.styles.grid_size_columns or 1))
         # rank + count + 12-cell bar + cell padding + borders ≈ 31 columns of overhead
         name_width = max(12, (self.size.width or 160) // cols - 31)
-        kind = "domain" if self.view == "domains" else "tld"
+        tree = self.view == "domains" and self.grouped
         for w in wins:
-            rows = self.reader.top(w.since, kind, self.filter)
-            self._bt_rows[w.key] = rows
             col = self.query_one(f"#c-{w.key}", Vertical)
             col.border_title = f"{w.title} · {self.reader.total(w.since):,} blocked"
             col.border_subtitle = w.footer
             table = self.query_one(f"#t-{w.key}", DataTable)
-            cursor = table.cursor_row
+            cursor, cursor_key = table.cursor_row, self._bt_cursor_key(table)
             table.clear()
-            peak = rows[0][1] if rows else 0
-            for rank, (name, n) in enumerate(rows, 1):
+            if tree:
+                rows = self._bt_fill_tree(table, w.since, name_width)
+            else:
+                kind = "domain" if self.view == "domains" else "tld"
+                rows = self.reader.top(w.since, kind, self.filter)
+                peak = rows[0][1] if rows else 0
+                for rank, (name, n) in enumerate(rows, 1):
+                    table.add_row(
+                        rank,
+                        truncate(name, name_width),
+                        f"{n:,}",
+                        Text(bar(n, peak), style="red"),
+                        key=f"d:{name}",
+                    )
+            self._bt_rows[w.key] = rows
+            if table.row_count:
+                try:
+                    table.move_cursor(row=table.get_row_index(cursor_key or ""))
+                except Exception:
+                    table.move_cursor(row=min(cursor, table.row_count - 1))
+
+    @staticmethod
+    def _bt_cursor_key(table: DataTable[object]) -> str | None:
+        if not table.row_count:
+            return None
+        try:
+            return table.coordinate_to_cell_key(table.cursor_coordinate).row_key.value
+        except Exception:
+            return None
+
+    def _bt_fill_tree(
+        self, table: DataTable[object], since: int, name_width: int
+    ) -> list[tuple[str, int]]:
+        """Fill ``table`` with site rows (plus subdomain rows when open); return site totals."""
+        groups = self.reader.top_sites(since, self.filter)
+        peak = groups[0].total if groups else 0
+        for rank, g in enumerate(groups, 1):
+            kids = [(d, n) for d, n in g.children if d != g.site]
+            opened = self._bt_is_open(g.site)
+            mark = ("▾ " if opened else "▸ ") if kids else "  "
+            extra = f"  +{len(kids)}" if kids and not opened else ""
+            table.add_row(
+                rank,
+                truncate(f"{mark}{g.site}{extra}", name_width),
+                f"{g.total:,}",
+                Text(bar(g.total, peak), style="red"),
+                key=f"s:{g.site}",
+            )
+            if not (opened and kids):
+                continue
+            shown = kids[:MAX_CHILDREN]
+            apex = g.total - sum(n for _, n in kids)
+            lines = [(g.site, apex)] if apex else []
+            lines += shown
+            more = len(kids) - len(shown)
+            for idx, (dom, n) in enumerate(lines):
+                last = idx == len(lines) - 1 and not more
+                label = "(apex)" if dom == g.site else dom.removesuffix(f".{g.site}")
                 table.add_row(
-                    rank,
-                    truncate(name, name_width),
+                    "",
+                    Text(("└─ " if last else "├─ ") + label[: max(4, name_width - 3)], style="dim"),
                     f"{n:,}",
-                    Text(bar(n, peak), style="red"),
-                    key=name,
+                    Text(bar(n, peak), style="dark_red"),
+                    key=f"d:{dom}",
                 )
-            if rows:
-                table.move_cursor(row=min(cursor, len(rows) - 1))
+            if more:
+                rest = sum(n for _, n in kids[MAX_CHILDREN:])
+                table.add_row(
+                    "",
+                    Text(f"└─ … {more} more", style="dim"),
+                    f"{rest:,}",
+                    "",
+                    key=f"m:{g.site}",
+                )
+        return [(g.site, g.total) for g in groups]
 
     def _bt_refresh_health(self) -> None:
         cfg, st, now = self.cfg, self.reader.status(), self.reader.now()
@@ -499,9 +572,28 @@ class BlocktopApp(App[None]):
     def _bt_drill(self, event: DataTable.RowSelected) -> None:
         if self.view != "domains" or event.data_table.id in {"pulls"}:
             return
-        domain = event.row_key.value
-        if domain:
-            self.push_screen(DrillScreen(self.reader, domain))
+        key = event.row_key.value or ""
+        kind, _, name = key.partition(":")
+        if kind == "s":
+            self._bt_toggle_site(name)
+        elif kind == "d" and name:
+            self.push_screen(DrillScreen(self.reader, name))
+
+    def _bt_toggle_site(self, site: str) -> None:
+        """Open or close one site (Enter on a site row)."""
+        self._bt_flipped ^= {site}
+        self.refresh_data()
+
+    def action_expand(self) -> None:
+        """Expand or collapse every site."""
+        self._bt_all_open = not self._bt_all_open
+        self._bt_flipped.clear()
+        self.refresh_data()
+
+    def action_group(self) -> None:
+        """Toggle grouped-by-site vs flat full-domain list."""
+        self.grouped = not self.grouped
+        self.refresh_data()
 
     def action_export(self) -> None:
         """Write the current view to CSV and JSON under the exports dir."""

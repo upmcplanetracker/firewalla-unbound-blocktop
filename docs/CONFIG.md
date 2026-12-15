@@ -85,6 +85,8 @@ All values are checked at startup. Bad config stops the container with exit code
 | `r` | Pull now; stays on the current view and refreshes when the pull finishes |
 | `L` | Open the Live window (last 5 minutes; `r` and `f` work inside it) |
 | `/` | Filter by domain substring (`Esc` clears it) |
-| `Enter` | Drill down: per-window counts, 24 h hourly sparkline, matching blocklist zone, query types |
+| `x` | Expand / collapse every site into a subdomain tree (default: collapsed to the registrable site, e.g. `doubleclick.net`) |
+| `g` | Group by site / flat list of full domains |
+| `Enter` | On a site row: expand or collapse it. On a domain row: drill down: per-window counts, 24 h hourly sparkline, matching blocklist zone, query types |
 | `p` / `e` / `?` / `q` | Pause · export CSV+JSON to `/data/db/exports` · help · quit |
 | Live window: `f` / `/` / `Esc` | Follow mode · filter · back |

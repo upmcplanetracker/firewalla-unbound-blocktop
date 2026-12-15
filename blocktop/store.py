@@ -14,9 +14,11 @@ from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 
 from blocktop.attribute import Attributor
 from blocktop.parse import Event
+from blocktop.sites import site_of
 
 SCHEMA_VERSION = 1
 LIVE_KEEP_SECONDS = 24 * 3600
@@ -363,6 +365,30 @@ def top(
         key = str(domain) if view == "domain" else str(domain).rsplit(".", 1)[-1]
         counts[key] += int(n)
     return counts.most_common(limit)
+
+
+class SiteGroup(NamedTuple):
+    """One registrable site with its total and per-domain breakdown (descending)."""
+
+    site: str
+    total: int
+    children: list[tuple[str, int]]
+
+
+def top_sites(
+    conn: sqlite3.Connection, since: int, limit: int, *, substring: str = ""
+) -> list[SiteGroup]:
+    """Top ``limit`` registrable sites since ``since``, each with its domains."""
+    like = f"%{substring.lower()}%" if substring else "%"
+    sites: dict[str, dict[str, int]] = {}
+    for domain, n in _domain_counts(conn, since, like):
+        name = str(domain)
+        sites.setdefault(site_of(name), {})[name] = int(n)
+    ranked = sorted(sites.items(), key=lambda kv: (-sum(kv[1].values()), kv[0]))[:limit]
+    return [
+        SiteGroup(site, sum(kids.values()), sorted(kids.items(), key=lambda kv: (-kv[1], kv[0])))
+        for site, kids in ranked
+    ]
 
 
 def total(conn: sqlite3.Connection, since: int) -> int:
