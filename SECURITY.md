@@ -31,7 +31,7 @@ A forced `command=` would need a wrapper script on the Firewalla, which goes aga
 - `cap_drop: [ALL]`, `no-new-privileges`, pids and memory limits
 - Rootless Podman: `UserNS=keep-id:uid=1000,gid=1000`
 - Python dependencies are hash-pinned (`requirements.txt`, `--require-hashes`, wheels only)
-- CI: ruff, mypy (strict), pytest, Trivy (fails on fixable HIGH/CRITICAL), CodeQL, Dependabot; multi-arch images with provenance and SBOM
+- CI: ruff, mypy (strict), pytest on every PR; on release tags Trivy (fails on fixable HIGH/CRITICAL) then multi-arch images with provenance and SBOM; CodeQL weekly; Dependabot
 
 ## Secrets
 
