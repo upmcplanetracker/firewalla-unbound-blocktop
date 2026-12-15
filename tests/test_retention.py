@@ -109,3 +109,17 @@ def test_rollup_matches_minute_buckets(make_env) -> None:  # type: ignore[no-unt
         )
         assert dict(store.top(conn, since, 1000)) == brute
         assert store.total(conn, since) == sum(brute.values())
+
+
+def test_top_sites_groups_subdomains(make_env) -> None:  # type: ignore[no-untyped-def]
+    """Sites sum their subdomains; children sorted by count; apex kept as its own child."""
+    env = make_env(DEDUP_SECONDS="0")
+    names = ["a.ads.net"] * 3 + ["b.ads.net"] * 2 + ["ads.net"] + ["x.other.org"] * 4
+    env.append("".join(block_line(T0 + i, d, port=i) for i, d in enumerate(names)))
+    conn = env.conn()
+    env.puller(conn).pull()
+    got = store.top_sites(conn, 0, 10)
+    assert [(g.site, g.total) for g in got] == [("ads.net", 6), ("other.org", 4)]
+    assert got[0].children == [("a.ads.net", 3), ("b.ads.net", 2), ("ads.net", 1)]
+    assert store.top_sites(conn, 0, 1)[0].site == "ads.net"
+    assert store.top_sites(conn, 0, 10, substring="other")[0].site == "other.org"

@@ -144,6 +144,13 @@ class Reader:
             return []
         return store.top(conn, since, self.cfg.top_n, view=view, substring=substring)
 
+    def top_sites(self, since: int, substring: str) -> list[store.SiteGroup]:
+        """Top-N registrable sites (with per-domain children) for a window."""
+        conn = self.conn()
+        if conn is None:
+            return []
+        return store.top_sites(conn, since, self.cfg.top_n, substring=substring)
+
     def total(self, since: int) -> int:
         """Total blocks in a window."""
         conn = self.conn()
