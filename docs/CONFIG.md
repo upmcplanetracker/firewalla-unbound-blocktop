@@ -32,6 +32,13 @@ All values are checked at startup. Bad config stops the container with exit code
 | `BREAKER_THRESHOLD` | `5` | Failures in a row before the circuit breaker opens |
 | `BREAKER_COOLDOWN_MINUTES` | `60` | While the breaker is open, scheduled and follow pulls wait; `r` (pull now) still tries |
 
+## Query stats and allow helper
+
+| Variable | Default | Notes |
+|---|---|---|
+| `QSTATS_ENABLED` | `true` | Sample `unbound-control stats_noreset` on every pull for the block % and query rate. A failure is shown in Health and never fails the pull |
+| `ALLOW_FILE` | `/home/pi/.firewalla/config/unbound_local/00-blocktop-allow.conf` | Path used in the drill-down's persistent allow command. Must sort before your blocklist files |
+
 ## Log handling on the Firewalla
 
 | Variable | Default | Notes |
@@ -71,6 +78,7 @@ All values are checked at startup. Bad config stops the container with exit code
 |---|---|---|
 | `TZ` | `UTC` | Time zone for display. Storage is always UTC |
 | `TOP_N` | `20` | |
+| `NEW_WINDOW_HOURS` | `24` | New view: domains first blocked within this many hours (1–168) |
 | `WEEK_MODE` | `rolling` | `calendar` = this week, starting Monday 00:00 local time |
 | `UI_REFRESH_SECONDS` | `5` | The UI only reads the database; it never contacts the Firewalla |
 | `WEB_ENABLED` | `false` | Serve the TUI over HTTP (textual-serve) |
@@ -82,14 +90,15 @@ All values are checked at startup. Bad config stops the container with exit code
 
 | Key | Action |
 |---|---|
-| `1` `2` `3` `4` / `Tab` | Domains · Clients (off in v1) · TLDs · Health |
+| `1` `2` `3` `4` `5` / `Tab` | Domains · Clients (off in v1) · TLDs · Health · New (first blocked in the last `NEW_WINDOW_HOURS`) |
 | `r` | Pull now; stays on the current view and refreshes when the pull finishes |
 | `L` | Open the Live window (last 5 minutes; `r` and `f` work inside it) |
 | `/` | Filter by domain substring (`Esc` clears it) |
 | `x` | Expand / collapse every site into a subdomain tree (default: collapsed to the registrable site, e.g. `doubleclick.net`) |
 | `g` | Group by site / flat list of full domains |
-| `Enter` | On a site row: expand or collapse it. On a domain row: drill down: per-window counts, 24 h hourly sparkline, matching blocklist zone, query types |
-| `p` / `e` / `?` / `q` | Pause · export CSV+JSON to `/data/db/exports` · help · quit |
+| `Enter` | On a site row: expand or collapse it. On a domain row: drill down: per-window counts, 24 h hourly sparkline, matching blocklist zone, query types, allow commands |
+| Drill-down: `a` | Copy the allow commands (OSC 52). See [Allowing a domain](FIREWALLA.md#allowing-a-domain) |
+| `p` / `e` / `?` / `q` | Pause · export CSV+JSON of Domains/TLDs/New to `/data/db/exports` · help · quit |
 | Live window: `f` / `/` / `Esc` | Follow mode · filter · back |
 
 ## Web UI on your LAN

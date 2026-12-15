@@ -45,10 +45,19 @@ Any `blocks.log.<epoch>` files left over from a crash are finished off by the ne
 | `hits(bucket, domain, zone, qtype, client, list, action, source, n)` | Minute buckets; top-N reads from here |
 | `live_events(ts, domain, zone, qtype, client, list, source)` | Individual events, kept 24 h, for the Live window |
 | `files(inode, …, offset, mirror_size, closed)` | Ingest position per remote file |
+| `raw_blocks(bucket, n)` | Every block line per minute, dnsmasq duplicates included (block-% numerator) |
+| `qstats(source, ts, queries, cachehits)` | One `unbound-control stats_noreset` sample per pull |
+| `domains(domain, first_seen, last_seen)` | First/last block within retention; feeds the New view |
 | `pulls` / `pull_requests` / `meta` | History, the UI→daemon queue, and status |
 | `alerts_sent` | Hook for v2 notifications (unused) |
 
 `list` is `''` (unattributed) in v1. `''` is used instead of NULL so the upsert key stays unique. v2 hooks: `blocktop.attribute.Attributor` (no-op today), and the `source` column for more than one Firewalla.
+
+Schema v2 adds the three tables above; on upgrade `domains` is backfilled once from `hits`.
+
+## Block % and query rate
+
+Each pull samples Unbound's counters *before* listing the log, so every block logged up to the sample is drained by the same pull. Counters only go up until Unbound restarts; a lower sample is treated as a restart and counted from zero. dnsmasq forwards every query to Unbound twice, so the ratio is raw block lines ÷ Unbound queries (both doubled; the factor cancels) and real queries are estimated as Unbound's total × counted ÷ raw blocks. A window's interval runs from the last sample before it starts to the newest sample; its column shows the % only when samples cover at least 90% of it.
 
 ## Windows
 
@@ -56,4 +65,4 @@ Any `blocks.log.<epoch>` files left over from a crash are finished off by the ne
 
 ## Out of scope for v1
 
-Per-blocklist attribution (RPZ, or pulling the lists and matching locally), notifications, Prometheus metrics, multiple Firewallas, and the Clients view (Unbound only ever sees dnsmasq as the client).
+Per-blocklist attribution (RPZ, or pulling the lists and matching locally), notifications, Prometheus metrics / JSON API, multiple Firewallas, and the Clients view (Unbound only ever sees dnsmasq as the client).

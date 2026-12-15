@@ -83,6 +83,7 @@ class Status:
     rotation: str | None
     warnings: str | None
     stale: bool
+    qstats: str | None = None  # last query-stats sampling outcome ("ok" / "error: …")
 
 
 class Reader:
@@ -129,6 +130,7 @@ class Reader:
             rotation=meta.get("rotation_status"),
             warnings=meta.get("last_warnings"),
             stale=stale,
+            qstats=meta.get("qstats_status"),
         )
 
     def windows(self) -> list[Window]:
@@ -173,6 +175,24 @@ class Reader:
         """Drill-down for one domain."""
         conn = self.conn()
         return store.drilldown(conn, domain, self.now()) if conn else None
+
+    def qstats(self, since: int) -> store.QueryStats | None:
+        """Unbound query totals aligned with the block log, from the sample before ``since``."""
+        conn = self.conn()
+        return store.query_stats(conn, since, self.cfg.source) if conn else None
+
+    def history_start(self) -> int | None:
+        """Earliest minute bucket held (how much baseline there is)."""
+        conn = self.conn()
+        return store.oldest_bucket(conn) if conn else None
+
+    def newly(self, substring: str) -> tuple[int, list[tuple[str, int, int]]]:
+        """``(since, rows)`` for the Newly blocked view."""
+        since = self.now() - self.cfg.new_window_hours * 3600
+        conn = self.conn()
+        if conn is None:
+            return since, []
+        return since, store.newly_blocked(conn, since, self.cfg.top_n, substring=substring)
 
     def pulls(self) -> list[tuple[object, ...]]:
         """Recent pull history."""

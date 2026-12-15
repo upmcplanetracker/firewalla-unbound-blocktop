@@ -38,6 +38,9 @@ from blocktop.store import FileState
 log = logging.getLogger(__name__)
 
 HEAD_BYTES = 256
+# Remote failures that mean the Firewalla is unreachable: these fail the pull (retries,
+# breaker) even when they surface in the optional stats sample.
+CONNECTIVITY_KINDS = frozenset({"hostkey", "auth", "network", "timeout", "exec"})
 MAX_ERROR_SAMPLES_LOGGED = 5
 
 
@@ -170,6 +173,9 @@ class Puller:
         self.check_disk()
         first_run = store.meta_get(self.conn, "initialized") is None
 
+        if self.cfg.qstats_enabled:
+            # Before `find`: every block Unbound logged up to the sample is drained below.
+            self._sample_qstats()
         remote_files = self.remote.list_files()
         self._sync(remote_files, stats, now, deadline, first_run)
 
@@ -179,6 +185,23 @@ class Puller:
         if first_run:
             store.meta_set(self.conn, initialized=now, last_rotate=now)
         return stats
+
+    def _sample_qstats(self) -> None:
+        """Store an ``unbound-control stats_noreset`` sample; never fails the pull itself."""
+        ts = self._now()
+        try:
+            queries, cachehits = self.remote.stats()
+        except RemoteError as exc:
+            if exc.kind in CONNECTIVITY_KINDS:
+                raise
+            status = f"error: {str(exc)[:200]}"
+            if store.meta_get(self.conn, "qstats_status") != status:
+                log.warning("query stats unavailable: %s", exc)
+            store.meta_set(self.conn, qstats_status=status)
+            return
+        with store.transaction(self.conn):
+            store.qstats_add(self.conn, self.cfg.source, ts, queries, cachehits)
+            store.meta_set(self.conn, qstats_status="ok")
 
     def _sync(
         self,
@@ -332,6 +355,7 @@ class Puller:
             attributor=self.attributor,
             source=self.cfg.source,
             now=self._now(),
+            raw=result.raw_buckets,
         )
         stats.bytes += len(complete)
         stats.lines += result.lines
