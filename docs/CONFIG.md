@@ -92,6 +92,19 @@ All values are checked at startup. Bad config stops the container with exit code
 | `p` / `e` / `?` / `q` | Pause · export CSV+JSON to `/data/db/exports` · help · quit |
 | Live window: `f` / `/` / `Esc` | Follow mode · filter · back |
 
+## Web UI on your LAN
+
+Off by default. The UI has **no login**: anyone who can reach the port sees your block history.
+
+1. In the env file: `WEB_ENABLED=true`, `WEB_BIND=*:8080` (all interfaces, IPv4 and IPv6, inside the container).
+2. Publish the port on the host:
+   - Quadlet: `PublishPort=8080:8080` in `blocktop.container`
+   - Compose: `ports: ["8080:8080"]`
+3. Restart, check `podman logs blocktop` for `IPv4: http://0.0.0.0:8080 listening`, then open `http://<host-ip>:8080`.
+4. Firewall (if enabled): `sudo ufw allow from 192.168.1.0/24 to any port 8080 proto tcp`.
+
+Loopback only: publish `127.0.0.1:8080:8080` and `[::1]:8080:8080` instead (the default examples). Behind a reverse proxy with authentication, also set `WEB_PUBLIC_URL=https://blocktop.example`.
+
 ## Startup summary
 
 On every container start `blocktop supervise` logs (`podman logs blocktop`): version, image ref and commit, architecture (`amd64`/`arm64`), Python/Textual/OpenSSH versions, uid/gid, **every variable with its effective value** (`*` = set, blank = default, `f` = read from a `*_FILE`; secret-looking names are masked and file contents are never printed), and, when `WEB_ENABLED=true`, each web address with whether it bound, e.g. `IPv4: http://0.0.0.0:8080 listening` / `IPv6: http://[::]:8080 SKIPPED (…)`. Host-side exposure is whatever `PublishPort` / `ports` says; the container can't see that.

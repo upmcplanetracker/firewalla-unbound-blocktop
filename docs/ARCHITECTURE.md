@@ -15,7 +15,7 @@ SQLite /data/db/blocktop.db (WAL, 0600) ◄── read-only ── Textual TUI (
 One image, started by `blocktop supervise`:
 
 - **daemon**: the only writer. It handles the schedule, pull-now requests (checked every 2 s), retries with backoff and jitter, the circuit breaker, retention, weekly `VACUUM`, and a heartbeat file for the healthcheck. The supervisor restarts it if it crashes.
-- **web** (optional): `textual-serve`, which starts one TUI process per browser session.
+- **web** (optional): `textual-serve`, which starts one TUI process per browser session. It listens on every address in `WEB_BIND` (`*` = IPv4 and IPv6 as separate sockets). The websocket URL is built from the request, not the bind address.
 - **TUI**: `podman exec -it blocktop blocktop`. It opens the database read-only, plus a separate short-lived connection used only to add `pull_requests` rows.
 
 ## Ingest is exactly-once
