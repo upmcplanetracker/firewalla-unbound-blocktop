@@ -30,6 +30,7 @@ LABEL org.opencontainers.image.title="blocktop" \
 # openssh-client only; /data pre-owned by 1000:1000 so no root step at runtime.
 # ssh refuses to run without a passwd entry for the current UID, so create one.
 RUN apt-get update \
+ && apt-get upgrade -y --no-install-recommends \
  && apt-get install -y --no-install-recommends openssh-client \
  && rm -rf /var/lib/apt/lists/* \
  && python -m pip uninstall -y -q pip \
