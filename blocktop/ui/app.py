@@ -55,6 +55,23 @@ PCT_MIN_COVERAGE = 0.9  # show a window's block % only if stats cover this much 
 MAX_ALLOW_SHOWN = 12
 
 
+def legend_text() -> Text:
+    """One-line key to the symbols in the Domains / TLDs columns (details: ``?``)."""
+    t = Text(" ")
+    for sym, style, meaning in (
+        ("▲", "red", "≥25% more than the previous period"),
+        ("▼", "green", "≥20% fewer"),
+        ("★", "cyan", "new (none before)"),
+        ("▸ ▾", "", "site closed / open"),
+        ("+N", "", "more subdomains"),
+    ):
+        t.append(sym, style=f"bold {style}".strip())
+        t.append(f" {meaning}  ·  ", style="dim")
+    t.append("? ", style="bold")
+    t.append("all keys and symbols", style="dim")
+    return t
+
+
 def view_bar(active: str, key_color: str) -> Text:
     """Menu-style view selector: `1 Domains │ 2 Clients │ …`, keys coloured like the footer.
 
@@ -167,6 +184,19 @@ class HelpScreen(ModalScreen[None]):
   ?          This help
   q          Quit
 
+[b]Symbols (Domains / TLDs)[/b]
+  [red]▲[/]          At least 25% more blocks than the previous period of the same
+             length (Last hour: the hour before)
+  [green]▼[/]          At least 20% fewer than the previous period
+  [cyan]★[/]          New: no blocks in the previous period
+             No mark: about the same. Marks appear only once the database
+             holds that whole previous period
+  ▸ / ▾      Site with subdomains, closed / open (Enter toggles, x all)
+  +N         N more subdomains inside the site
+  ├─ └─      Subdomain rows of an open site; (apex) = the site itself
+  …name      Name shortened to fit the column
+  partial    Footer: less history than the window covers
+
 [b]Live window[/b]
   f          Follow: pull every LIVE_POLL_SECONDS (auto-stops)
   /          Filter by domain
@@ -174,7 +204,8 @@ class HelpScreen(ModalScreen[None]):
 
     def compose(self) -> ComposeResult:
         """Help body."""
-        yield Static(self.TEXT, id="help-body")
+        with VerticalScroll(id="help-body"):  # scrolls on short terminals
+            yield Static(self.TEXT)
 
 
 class DrillScreen(ModalScreen[None]):
@@ -393,6 +424,7 @@ class BlocktopApp(App[None]):
     CSS = """
     #status { height: auto; padding: 0 0; }
     #filter { display: none; }
+    #legend { height: 1; color: $text-muted; }
     #switch { height: 1fr; }
     #tops { grid-size: 4; grid-gutter: 0 1; height: 1fr; }
     .col { border: round $primary; height: 1fr; }
@@ -400,6 +432,7 @@ class BlocktopApp(App[None]):
     #health, #clients, #new, #lists { height: 1fr; }
     #lists-table { height: 1fr; }
     #new-table { height: 1fr; }
+    #help-body { max-height: 90%; }
     #drill, #help-body { width: 90; height: auto; border: thick $accent; padding: 1 2;
                          background: $surface; }
     DrillScreen, HelpScreen { align: center middle; }
@@ -451,6 +484,7 @@ class BlocktopApp(App[None]):
         """Dashboard layout."""
         yield Static(id="status")
         yield Static(id="views")
+        yield Static(legend_text(), id="legend")
         yield Input(placeholder="filter domains (substring)…", id="filter")
         with ContentSwitcher(initial="tops", id="switch"):
             with Grid(id="tops"):
@@ -531,6 +565,7 @@ class BlocktopApp(App[None]):
         if self.filter:
             views.append(f"  filter: {self.filter}", style="cyan")
         self.query_one("#views", Static).update(views)
+        self.query_one("#legend", Static).display = self.view in {"domains", "tlds"}
         if self.view in {"domains", "tlds"}:
             self._bt_refresh_tops()
         elif self.view == "health":

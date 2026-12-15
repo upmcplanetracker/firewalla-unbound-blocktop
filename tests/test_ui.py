@@ -264,3 +264,18 @@ async def test_lists_view_on_unmigrated_db(make_env) -> None:  # type: ignore[no
         await pilot.press("6")
         await pilot.pause()
         assert app.query_one("#lists-table").row_count == 0
+
+
+async def test_symbol_legend_and_help(make_env) -> None:  # type: ignore[no-untyped-def]
+    env = make_env()
+    app = BlocktopApp(env.cfg)
+    async with app.run_test(size=(160, 30)) as pilot:
+        await pilot.pause()
+        legend = app.query_one("#legend")
+        assert legend.display and "▲" in str(legend.render()) and "★" in str(legend.render())
+        await pilot.press("4")
+        await pilot.pause()
+        assert not legend.display  # only under the Domains / TLDs columns
+        await pilot.press("question_mark")
+        await pilot.pause()
+        assert "Symbols" in app.screen.query_one("#help-body Static").render().plain
