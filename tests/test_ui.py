@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 from blocktop import store
-from blocktop.ui.app import BlocktopApp, LiveScreen
+from blocktop.ui.app import BlocktopApp, LiveScreen, view_bar
 from blocktop.ui.data import Cooldown, bar, collapse, truncate
 from tests.conftest import SAMPLE, block_line
 
@@ -242,3 +242,25 @@ async def test_lists_view_drill_and_tags(make_env) -> None:  # type: ignore[no-u
         await pilot.pause()
         text = str(app.screen.query_one("#drill-lists").render())
         assert text == "Lists: hagezi_pro (used), oisd_big"
+
+
+def test_view_bar_menu_style() -> None:
+    bar_text = view_bar("health", "#FFA62B")
+    assert bar_text.plain == (
+        " 1 Domains  │  2 Clients  │  3 TLDs  │  4 Health  │  5 New  │  6 Lists "
+    )
+    keys = [s for s in bar_text.spans if "#FFA62B" in str(s.style)]
+    assert len(keys) == 6  # every number in the footer key colour
+    active = [bar_text.plain[s.start : s.end] for s in bar_text.spans if "reverse" in str(s.style)]
+    assert active == [" 4", " Health "]
+
+
+async def test_lists_view_on_unmigrated_db(make_env) -> None:  # type: ignore[no-untyped-def]
+    env = make_env()
+    conn = env.conn()
+    conn.execute("DROP TABLE zone_owner")  # UI newer than the DB the daemon left behind
+    app = BlocktopApp(env.cfg)
+    async with app.run_test(size=(160, 30)) as pilot:
+        await pilot.press("6")
+        await pilot.pause()
+        assert app.query_one("#lists-table").row_count == 0
