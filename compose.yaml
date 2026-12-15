@@ -26,10 +26,12 @@ services:
       - blocktop-db:/data/db
       - ./secrets/fw_ssh_key:/run/secrets/fw_ssh_key:ro
       - ./secrets/known_hosts:/run/secrets/fw_known_hosts:ro
-    # Optional web UI: set WEB_ENABLED=true and WEB_BIND=0.0.0.0:8080 in .env.
-    # Published on host loopback only; front it with an authenticating proxy if exposed.
+    # Optional web UI: set WEB_ENABLED=true and WEB_BIND=*:8080 in .env (IPv4 + IPv6 in the
+    # container). The host side is what you publish: loopback on both families here; front it
+    # with an authenticating proxy if you expose it further. No built-in login.
     # ports:
     #   - "127.0.0.1:8080:8080"
+    #   - "[::1]:8080:8080"
 
 volumes:
   blocktop-db:
