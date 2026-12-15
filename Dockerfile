@@ -2,10 +2,9 @@
 # blocktop: htop-style dashboard of what Unbound on Firewalla blocks.
 # Runs as 1000:1000 with a read-only rootfs. Pin PYTHON_IMAGE to a digest in releases
 # (Dependabot keeps it current): python:3.13-slim-trixie@sha256:<digest>
-ARG PYTHON_IMAGE=python:3.13-slim-trixie
 
 # ---------------------------------------------------------------- build ----
-FROM ${PYTHON_IMAGE} AS build
+FROM python:3.13-slim-trixie@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7 AS build
 ENV PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
     PYTHONDONTWRITEBYTECODE=1
@@ -21,7 +20,7 @@ RUN /opt/venv/bin/python -m compileall -q /app /opt/venv \
  && chmod 0755 /app/blocktop.sh
 
 # -------------------------------------------------------------- runtime ----
-FROM ${PYTHON_IMAGE}
+FROM python:3.13-slim-trixie@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
 LABEL org.opencontainers.image.title="blocktop" \
       org.opencontainers.image.description="htop-style TUI of what Unbound on Firewalla blocks" \
       org.opencontainers.image.source="https://github.com/upmcplanetracker/firewalla-unbound-blocktop" \
