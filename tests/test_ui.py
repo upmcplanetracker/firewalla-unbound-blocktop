@@ -48,7 +48,16 @@ async def test_dashboard_smoke(make_env) -> None:  # type: ignore[no-untyped-def
         cols = [c.id for c in app.query(".col")]
         assert cols == ["c-1h", "c-24h", "c-7d"]  # 30d hidden: DAYS_KEEP_DATA=20
         table = app.query_one("#t-1h")
-        assert table.row_count == 3  # 3 domains, 9 blocked lookups
+        assert table.row_count == 2  # grouped: rlcdn.com + reddit.com (3 domains, 9 lookups)
+        await pilot.press("x")  # expand all into subdomain rows
+        await pilot.pause()
+        assert table.row_count > 2
+        await pilot.press("g")  # flat list of full domains
+        await pilot.pause()
+        assert table.row_count == 3
+        await pilot.press("g", "x")  # back to collapsed groups
+        await pilot.pause()
+        assert table.row_count == 2
         await pilot.press("4")
         assert app.view == "health"
         await pilot.press("1")
