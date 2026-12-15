@@ -1,0 +1,90 @@
+# Configuration
+
+Everything is set with environment variables (`.env` for compose, `~/.config/blocktop/blocktop.env` for the Quadlet). Any variable can instead be given as `<NAME>_FILE=/path`, in which case the file's contents are used. That keeps values out of `inspect` output.
+
+All values are checked at startup. Bad config stops the container with exit code 2 and a list of every problem; values are never printed. Run `blocktop check-config` to test a config without starting anything.
+
+## Firewalla / SSH
+
+| Variable | Default | Notes |
+|---|---|---|
+| `FW_HOST` | *(required)* | Firewalla LAN IP or hostname |
+| `FW_PORT` | `22` | |
+| `FW_USER` | `pi` | |
+| `FW_SSH_KEY` | `/run/secrets/fw_ssh_key` | Private key inside the container; must be mode 600 |
+| `FW_KNOWN_HOSTS` | `/run/secrets/fw_known_hosts` | Pinned host key. `StrictHostKeyChecking=yes`: a changed key fails the pull |
+| `FW_LOG_DIR` | `/log/blocktop` | Folder holding Unbound's block log on the Firewalla |
+| `FW_LOG_NAME` | `blocks.log` | Active log file name |
+| `FW_UNBOUND_DIR` | `/home/pi/.firewalla/run/unbound` | Firewalla's bundled Unbound (used for `unbound-control log_reopen`) |
+| `SOURCE_NAME` | `firewalla` | Label stored with every hit (for a future multi-Firewalla setup) |
+| `SSH_CONNECT_TIMEOUT` | `10` | Seconds |
+
+## Pulling
+
+| Variable | Default | Notes |
+|---|---|---|
+| `PULL_INTERVAL_MINUTES` | `60` | Scheduled pull interval (5–1440) |
+| `PULL_TIMEOUT_SECONDS` | `300` | Hard limit for one pull and for each SSH command |
+| `PULL_MAX_RETRIES` | `3` | Retries per scheduled pull. Auth and host-key failures are never retried |
+| `PULL_BACKOFF_BASE` | `5` | Retry wait is `base × 2^attempt` plus random jitter (seconds) |
+| `PULL_STARTUP_DELAY` | `10` | Seconds before the first pull |
+| `PULL_CHUNK_MB` | `16` | Largest read per SSH command |
+| `BREAKER_THRESHOLD` | `5` | Failures in a row before the circuit breaker opens |
+| `BREAKER_COOLDOWN_MINUTES` | `60` | While the breaker is open, scheduled and follow pulls wait; `r` (pull now) still tries |
+
+## Log handling on the Firewalla
+
+| Variable | Default | Notes |
+|---|---|---|
+| `REMOTE_DELETE` | `true` | Rotate, verify and delete the log on the Firewalla. `false` = only read, never write |
+| `REMOTE_ROTATE_HOURS` | `24` | How often to rotate |
+| `REMOTE_MAX_MB` | `100` | Rotate early if the active log gets bigger than this |
+
+## Storage and retention
+
+| Variable | Default | Notes |
+|---|---|---|
+| `LOG_DIR` | `/data/logs` | Local raw mirror (mount `~/firewalla-logs` here) |
+| `DB_PATH` | `/data/db/blocktop.db` | SQLite database (WAL mode, file mode 600) |
+| `DAYS_KEEP_DATA` | `30` | 1–365. Database rows and mirror files older than this are pruned daily. Dashboard windows longer than this are hidden |
+| `MIN_FREE_MB` | `500` | Pulls stop while the mirror volume has less free space than this |
+| `BACKFILL_ON_FIRST_RUN` | `true` | On the first run, ingest everything already on the Firewalla (still limited by retention) |
+
+## Parsing
+
+| Variable | Default | Notes |
+|---|---|---|
+| `DEDUP_SECONDS` | `1` | Firewalla's dnsmasq sends each query to Unbound twice, so every block is logged twice. Repeats of the same name and type within this many seconds count once. `0` turns this off |
+| `BLOCK_ACTIONS` | `always_null,always_nxdomain,always_refuse,always_deny,refuse,deny,inform_deny` | Which local-zone actions count as a block. Others, such as `redirect` for split DNS, are ignored |
+
+## Live window
+
+| Variable | Default | Notes |
+|---|---|---|
+| `LIVE_WINDOW_MINUTES` | `5` | |
+| `LIVE_POLL_SECONDS` | `10` | Follow-mode pull interval (minimum 5) |
+| `LIVE_FOLLOW_MAX_MINUTES` | `15` | Follow mode turns itself off after this, so it can't keep hitting the Firewalla |
+
+## UI
+
+| Variable | Default | Notes |
+|---|---|---|
+| `TZ` | `UTC` | Time zone for display. Storage is always UTC |
+| `TOP_N` | `20` | |
+| `WEEK_MODE` | `rolling` | `calendar` = this week, starting Monday 00:00 local time |
+| `UI_REFRESH_SECONDS` | `5` | The UI only reads the database; it never contacts the Firewalla |
+| `WEB_ENABLED` | `false` | Serve the TUI over HTTP (textual-serve) |
+| `WEB_BIND` | `127.0.0.1:8080` | Inside a container, use `0.0.0.0:8080` and publish to `127.0.0.1` on the host. There is no built-in login; put an authenticating reverse proxy in front if you expose it |
+| `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING` or `ERROR` |
+
+## Keys
+
+| Key | Action |
+|---|---|
+| `1` `2` `3` `4` / `Tab` | Domains · Clients (off in v1) · TLDs · Health |
+| `r` | Pull now, then open the Live window |
+| `L` | Live window without pulling |
+| `/` | Filter by domain substring (`Esc` clears it) |
+| `Enter` | Drill down: per-window counts, 24 h hourly sparkline, matching blocklist zone, query types |
+| `p` / `e` / `?` / `q` | Pause · export CSV+JSON to `/data/db/exports` · help · quit |
+| Live window: `f` / `/` / `Esc` | Follow mode · filter · back |

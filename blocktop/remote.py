@@ -1,0 +1,247 @@
+"""Remote operations on the Firewalla over OpenSSH.
+
+Only coreutils/findutils already on FireOS and Firewalla's bundled
+``unbound-control`` are used; nothing is installed. Every command string is
+built from validated configuration plus integers and file names that have been
+checked against :data:`ROTATED_RE` / the configured active name, and quoted
+with :func:`shlex.quote`. Remote output is never interpolated into commands.
+
+The ``prefix`` argv is ``ssh … user@host`` in production; tests substitute
+``["bash", "-c"]`` to execute the exact same command strings locally.
+"""
+
+from __future__ import annotations
+
+import re
+import shlex
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+from typing import BinaryIO
+
+from blocktop.config import Config
+
+ROTATED_SUFFIX_RE = re.compile(r"^\.[0-9]{10}$")
+
+
+class RemoteError(Exception):
+    """A remote command failed. ``kind`` is a short machine-readable reason."""
+
+    def __init__(self, kind: str, message: str) -> None:
+        super().__init__(f"{kind}: {message}")
+        self.kind = kind
+
+
+@dataclass(frozen=True, slots=True)
+class RemoteFile:
+    """A file in the remote log directory."""
+
+    inode: int
+    size: int
+    name: str
+
+
+def ssh_prefix(cfg: Config) -> list[str]:
+    """argv prefix for a hardened, non-interactive ssh connection."""
+    cfg.run_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    return [
+        "ssh",
+        "-F",
+        "/dev/null",
+        "-i",
+        str(cfg.fw_ssh_key),
+        "-p",
+        str(cfg.fw_port),
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "IdentitiesOnly=yes",
+        "-o",
+        "StrictHostKeyChecking=yes",
+        "-o",
+        f"UserKnownHostsFile={cfg.fw_known_hosts}",
+        "-o",
+        "GlobalKnownHostsFile=/dev/null",
+        "-o",
+        "UpdateHostKeys=no",
+        "-o",
+        f"ConnectTimeout={cfg.ssh_connect_timeout}",
+        "-o",
+        "ServerAliveInterval=15",
+        "-o",
+        "ServerAliveCountMax=2",
+        "-o",
+        "ControlMaster=auto",
+        "-o",
+        f"ControlPath={cfg.run_dir}/ssh-%C",
+        "-o",
+        "ControlPersist=120",
+        "-o",
+        "LogLevel=ERROR",
+        "-o",
+        "ForwardAgent=no",
+        "-o",
+        "ClearAllForwardings=yes",
+        "-T",
+        f"{cfg.fw_user}@{cfg.fw_host}",
+        "--",
+    ]
+
+
+def _classify(stderr: str) -> str:
+    s = stderr.lower()
+    if "host key verification failed" in s or "remote host identification" in s:
+        return "hostkey"
+    if "permission denied" in s or "too many authentication failures" in s:
+        return "auth"
+    if "timed out" in s:
+        return "timeout"
+    if (
+        "could not resolve" in s
+        or "no route" in s
+        or "connection refused" in s
+        or "network is unreachable" in s
+        or "connection reset" in s
+    ):
+        return "network"
+    return "ssh"
+
+
+class Remote:
+    """Typed wrapper over the handful of remote commands blocktop needs."""
+
+    def __init__(self, cfg: Config, prefix: list[str] | None = None) -> None:
+        self.cfg = cfg
+        self.prefix = prefix if prefix is not None else ssh_prefix(cfg)
+        self.timeout = float(cfg.pull_timeout_seconds)
+        self._dir = cfg.fw_log_dir
+        self._active = cfg.fw_log_name
+
+    # ---------------------------------------------------------------- core
+
+    def _run(self, cmd: str, out: BinaryIO | None = None, timeout: float | None = None) -> bytes:
+        argv = [*self.prefix, cmd]
+        try:
+            proc = subprocess.run(
+                argv,
+                stdout=out if out is not None else subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                stdin=subprocess.DEVNULL,
+                timeout=timeout or self.timeout,
+                check=False,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise RemoteError("timeout", f"command exceeded {exc.timeout:.0f}s") from exc
+        except OSError as exc:
+            raise RemoteError("exec", exc.strerror or str(exc)) from exc
+        stderr = proc.stderr.decode("utf-8", "replace").strip()
+        if proc.returncode == 255 and self.prefix and self.prefix[0] == "ssh":
+            last = stderr.splitlines()[-1] if stderr else "ssh failed"
+            raise RemoteError(_classify(stderr), last)
+        if proc.returncode != 0:
+            raise RemoteError("command", f"exit {proc.returncode}: {stderr[-300:]}")
+        return proc.stdout if out is None else b""
+
+    def _path(self, name: str) -> str:
+        if not self.is_ours(name):
+            raise RemoteError("refused", "file name outside blocktop's namespace")
+        return shlex.quote(f"{self._dir}/{name}")
+
+    def is_ours(self, name: str) -> bool:
+        """True for the active log name or a blocktop-rotated sibling."""
+        if name == self._active:
+            return True
+        return name.startswith(self._active) and bool(
+            ROTATED_SUFFIX_RE.fullmatch(name[len(self._active) :])
+        )
+
+    def is_rotated(self, name: str) -> bool:
+        """True for ``<active>.<10-digit epoch>``."""
+        return name != self._active and self.is_ours(name)
+
+    # ------------------------------------------------------------ queries
+
+    def list_files(self) -> list[RemoteFile]:
+        """Active + rotated log files with inode and size."""
+        cmd = (
+            f"find {shlex.quote(self._dir)} -maxdepth 1 -type f "
+            f"-name {shlex.quote(self._active + '*')} -printf '%i %s %f\\n'"
+        )
+        files: list[RemoteFile] = []
+        for line in self._run(cmd).decode("utf-8", "replace").splitlines():
+            parts = line.split(" ", 2)
+            if (
+                len(parts) == 3
+                and parts[0].isdigit()
+                and parts[1].isdigit()
+                and self.is_ours(parts[2])
+            ):
+                files.append(RemoteFile(int(parts[0]), int(parts[1]), parts[2]))
+        return files
+
+    def head_sha(self, name: str, length: int) -> str:
+        """sha256 of the first ``length`` bytes."""
+        out = self._run(f"set -o pipefail; head -c {int(length)} -- {self._path(name)} | sha256sum")
+        return out.split()[0].decode()
+
+    def range_sha(self, name: str, start: int) -> str:
+        """sha256 of bytes ``[start, EOF)``."""
+        out = self._run(
+            f"set -o pipefail; tail -c +{int(start) + 1} -- {self._path(name)} | sha256sum"
+        )
+        return out.split()[0].decode()
+
+    def read(self, name: str, offset: int, length: int, out: BinaryIO) -> None:
+        """Stream bytes ``[offset, offset+length)`` into ``out``."""
+        # single GNU dd process: no pipe, so no SIGPIPE ambiguity
+        self._run(
+            f"dd if={self._path(name)} bs=1M iflag=skip_bytes,count_bytes "
+            f"skip={int(offset)} count={int(length)} status=none",
+            out=out,
+        )
+
+    # ----------------------------------------------------------- mutations
+
+    def rename_active(self, epoch: int) -> str:
+        """Rename the active log to ``<name>.<epoch>``; never overwrites."""
+        dst = f"{self._active}.{int(epoch):010d}"
+        src_q, dst_q = self._path(self._active), self._path(dst)
+        self._run(f"test ! -e {dst_q} && mv -- {src_q} {dst_q}")
+        return dst
+
+    def restore_active(self, rotated: str) -> None:
+        """Undo :meth:`rename_active` if the active name is still free."""
+        self._run(
+            f"test ! -e {self._path(self._active)} && "
+            f"mv -- {self._path(rotated)} {self._path(self._active)}"
+        )
+
+    def log_reopen(self) -> None:
+        """Ask Unbound to reopen its logfile (no reload, cache kept)."""
+        d = shlex.quote(self.cfg.fw_unbound_dir)
+        conf = shlex.quote(f"{self.cfg.fw_unbound_dir}/unbound.conf")
+        ctl = shlex.quote(f"{self.cfg.fw_unbound_dir}/unbound-control")
+        out = self._run(f"LD_LIBRARY_PATH={d} {ctl} -c {conf} log_reopen")
+        if b"ok" not in out:
+            raise RemoteError("reopen", out.decode("utf-8", "replace").strip()[:200])
+
+    def delete_rotated(self, name: str) -> None:
+        """Delete a blocktop-rotated file. Refuses anything else."""
+        if not self.is_rotated(name):
+            raise RemoteError("refused", "only rotated block logs may be deleted")
+        self._run(f"rm -f -- {self._path(name)}")
+
+
+def local_prefix() -> list[str]:
+    """Prefix that runs remote command strings on this host (tests / E2E)."""
+    return ["bash", "-c"]
+
+
+def mirror_file_name(inode: int, first_seen: int) -> str:
+    """Stable local mirror file name for a remote inode."""
+    return f"blocks-{first_seen:010d}-{inode}.log"
+
+
+def is_safe_mirror(path: Path, log_dir: Path) -> bool:
+    """Guard: only touch files directly inside ``log_dir`` named by us."""
+    return path.parent == log_dir and path.name.startswith("blocks-") and path.suffix == ".log"

@@ -1,0 +1,128 @@
+"""Shared fixtures: a fake Firewalla directory driven through the real command strings."""
+
+from __future__ import annotations
+
+import os
+import stat
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+
+import pytest
+
+from blocktop import config, store
+from blocktop.attribute import NoopAttributor
+from blocktop.pull import Puller
+from blocktop.remote import Remote, local_prefix
+
+FIXTURES = Path(__file__).parent / "fixtures"
+SAMPLE = FIXTURES / "unbound-1.26.1-local-actions.log"
+T0 = 1797353713  # first block line in the real sample (2026-12-15 16:55:13Z)
+
+
+def block_line(
+    ts: int,
+    qname: str,
+    qtype: str = "A",
+    *,
+    zone: str | None = None,
+    port: int = 1000,
+    action: str = "always_null",
+    client: str = "127.0.0.1",
+) -> str:
+    """Build a log line in the verified Firewalla/Unbound 1.26.1 format."""
+    zone = zone or qname
+    return f"[{ts}] unbound[2144510:0] info: {zone}. {action} {client}@{port} {qname}. {qtype} IN\n"
+
+
+@dataclass
+class Clock:
+    """Mutable fake clock."""
+
+    now: float = T0 + 60
+
+    def __call__(self) -> float:
+        return self.now
+
+
+@dataclass
+class Env:
+    """Test environment bundle."""
+
+    cfg: config.Config
+    fw_dir: Path
+    unbound_dir: Path
+    clock: Clock
+
+    @property
+    def active(self) -> Path:
+        return self.fw_dir / self.cfg.fw_log_name
+
+    def append(self, text: str) -> None:
+        with self.active.open("a", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def conn(self):  # type: ignore[no-untyped-def]
+        return store.connect_rw(self.cfg.db_path)
+
+    def puller(self, conn, remote: Remote | None = None) -> Puller:  # type: ignore[no-untyped-def]
+        return Puller(
+            self.cfg,
+            conn,
+            remote or Remote(self.cfg, local_prefix()),
+            NoopAttributor(),
+            clock=self.clock,
+        )
+
+    def reopen_fails(self) -> None:
+        ctl = self.unbound_dir / "unbound-control"
+        ctl.write_text("#!/bin/bash\necho 'error: connection refused' >&2\nexit 1\n")
+
+
+def _write_fake_unbound(unbound_dir: Path, fw_dir: Path, name: str) -> None:
+    """unbound-control stand-in: log_reopen creates a fresh active log, like Unbound."""
+    unbound_dir.mkdir()
+    (unbound_dir / "unbound.conf").write_text("# fake\n")
+    ctl = unbound_dir / "unbound-control"
+    ctl.write_text(
+        "#!/bin/bash\n"
+        '[ "$3" = "log_reopen" ] || { echo "bad args: $*" >&2; exit 2; }\n'
+        f'touch "{fw_dir}/{name}"\n'
+        "echo ok\n"
+    )
+    ctl.chmod(ctl.stat().st_mode | stat.S_IXUSR)
+
+
+@pytest.fixture
+def make_env(tmp_path: Path) -> Callable[..., Env]:
+    """Factory: ``make_env(DAYS_KEEP_DATA="20", ...)``."""
+
+    def factory(**overrides: str) -> Env:
+        fw_dir = tmp_path / "fw" / "blocktop"
+        fw_dir.mkdir(parents=True)
+        unbound_dir = tmp_path / "fw" / "unbound"
+        key = tmp_path / "key"
+        key.write_text("k")
+        os.chmod(key, 0o600)
+        known = tmp_path / "known_hosts"
+        known.write_text("h")
+        env = {
+            "TZ": "America/New_York",
+            "FW_HOST": "192.168.1.1",
+            "FW_SSH_KEY": str(key),
+            "FW_KNOWN_HOSTS": str(known),
+            "FW_LOG_DIR": str(fw_dir),
+            "FW_UNBOUND_DIR": str(unbound_dir),
+            "LOG_DIR": str(tmp_path / "data" / "logs"),
+            "DB_PATH": str(tmp_path / "data" / "db" / "blocktop.db"),
+            "RUN_DIR": str(tmp_path / "run"),
+            "MIN_FREE_MB": "0",
+            "PULL_BACKOFF_BASE": "0",
+        }
+        env.update(overrides)
+        cfg = config.load(env)
+        _write_fake_unbound(unbound_dir, fw_dir, cfg.fw_log_name)
+        (fw_dir / cfg.fw_log_name).touch()
+        return Env(cfg=cfg, fw_dir=fw_dir, unbound_dir=unbound_dir, clock=Clock())
+
+    return factory

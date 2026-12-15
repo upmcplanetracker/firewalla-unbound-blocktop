@@ -1,0 +1,35 @@
+# blocktop: Docker Compose (rootful Docker or podman-compose).
+# Host prep (once):  mkdir -p ~/firewalla-logs secrets && chmod 600 secrets/fw_ssh_key
+# Settings live in .env (copy .env.example). TUI:  docker exec -it blocktop blocktop
+services:
+  blocktop:
+    image: ghcr.io/upmcplanetracker/firewalla-unbound-blocktop:latest
+    container_name: blocktop
+    restart: unless-stopped
+    user: "1000:1000"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    mem_limit: 256m
+    env_file: .env
+    environment:
+      FW_SSH_KEY: /run/secrets/fw_ssh_key
+      FW_KNOWN_HOSTS: /run/secrets/fw_known_hosts
+      LOG_DIR: /data/logs
+      DB_PATH: /data/db/blocktop.db
+    volumes:
+      - ${HOME}/firewalla-logs:/data/logs
+      - blocktop-db:/data/db
+      - ./secrets/fw_ssh_key:/run/secrets/fw_ssh_key:ro
+      - ./secrets/known_hosts:/run/secrets/fw_known_hosts:ro
+    # Optional web UI: set WEB_ENABLED=true and WEB_BIND=0.0.0.0:8080 in .env.
+    # Published on host loopback only; front it with an authenticating proxy if exposed.
+    # ports:
+    #   - "127.0.0.1:8080:8080"
+
+volumes:
+  blocktop-db:

@@ -1,0 +1,251 @@
+"""Daemon: schedule, on-demand pulls, retries, circuit breaker, retention, health."""
+
+from __future__ import annotations
+
+import logging
+import os
+import random
+import signal
+import sqlite3
+import threading
+import time
+from collections.abc import Callable
+from pathlib import Path
+
+from blocktop import retention, store
+from blocktop.attribute import NoopAttributor
+from blocktop.config import Config
+from blocktop.pull import DiskLowError, PullBusyError, Puller, reconcile_mirrors
+from blocktop.remote import Remote, RemoteError
+
+log = logging.getLogger(__name__)
+
+TICK_SECONDS = 2.0
+ONDEMAND_MIN_GAP = 5
+NO_RETRY_KINDS = frozenset({"hostkey", "auth", "refused"})
+WEEK = 7 * 86400
+
+
+def touch(path: Path) -> None:
+    """Update the heartbeat file (mode 0600)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.touch(mode=0o600, exist_ok=True)
+    now = time.time()
+    os.utime(path, (now, now))
+
+
+class Daemon:
+    """Single-writer loop. All timing goes through ``clock``/``stop`` for testability."""
+
+    def __init__(
+        self,
+        cfg: Config,
+        conn: sqlite3.Connection,
+        puller: Puller,
+        clock: Callable[[], float] = time.time,
+        stop: threading.Event | None = None,
+    ) -> None:
+        self.cfg = cfg
+        self.conn = conn
+        self.puller = puller
+        self.clock = clock
+        self.stop = stop or threading.Event()
+        now = int(clock())
+        self.failures = int(store.meta_get(conn, "consecutive_failures", "0") or 0)
+        self.breaker_until = int(store.meta_get(conn, "breaker_until", "0") or 0)
+        self.next_pull = now + cfg.pull_startup_delay
+        self.last_ondemand = 0
+        store.meta_set(conn, next_pull=self.next_pull, status="starting")
+
+    # --------------------------------------------------------------- waiting
+
+    def _wait(self, seconds: float) -> None:
+        """Sleep in small steps, keeping the heartbeat fresh; returns early on stop."""
+        end = self.clock() + seconds
+        while not self.stop.is_set():
+            touch(self.cfg.health_path)
+            left = end - self.clock()
+            if left <= 0:
+                return
+            self.stop.wait(min(TICK_SECONDS, left))
+
+    # ------------------------------------------------------------------ pull
+
+    def run_pull(self, kind: str) -> bool:
+        """Attempt a pull; scheduled pulls retry with backoff + jitter."""
+        retries = self.cfg.pull_max_retries if kind == "scheduled" else 0
+        err = "unknown"
+        for attempt in range(retries + 1):
+            now = int(self.clock())
+            store.meta_set(
+                self.conn,
+                status="pulling" if attempt == 0 else "retrying",
+                last_attempt=now,
+            )
+            pull_id = store.pull_start(self.conn, kind, now)
+            retryable = True
+            try:
+                stats = self.puller.pull()
+            except PullBusyError:
+                store.pull_finish(
+                    self.conn,
+                    pull_id,
+                    int(self.clock()),
+                    False,
+                    "busy",
+                    bytes_=0,
+                    lines=0,
+                    blocks=0,
+                    duplicates=0,
+                    parse_errors=0,
+                    rotated=0,
+                )
+                return False
+            except DiskLowError as exc:
+                err, retryable = f"disk-low: {exc}", False
+            except RemoteError as exc:
+                err, retryable = str(exc), exc.kind not in NO_RETRY_KINDS
+            except (OSError, sqlite3.Error) as exc:
+                err = f"{type(exc).__name__}: {exc}"
+            else:
+                done = int(self.clock())
+                store.pull_finish(
+                    self.conn,
+                    pull_id,
+                    done,
+                    True,
+                    None,
+                    bytes_=stats.bytes,
+                    lines=stats.lines,
+                    blocks=stats.blocks,
+                    duplicates=stats.duplicates,
+                    parse_errors=stats.parse_errors,
+                    rotated=stats.rotated,
+                )
+                for warning in stats.warnings:
+                    log.warning("%s", warning)
+                self.failures = 0
+                self.breaker_until = 0
+                store.meta_set(
+                    self.conn,
+                    status="ok",
+                    last_success=done,
+                    last_error=None,
+                    consecutive_failures=0,
+                    breaker_until=0,
+                    last_warnings="; ".join(stats.warnings)[:500] or None,
+                )
+                log.info(
+                    "pull ok (%s): %d bytes, %d blocks, %d dup, %d errors",
+                    kind,
+                    stats.bytes,
+                    stats.blocks,
+                    stats.duplicates,
+                    stats.parse_errors,
+                )
+                return True
+            store.pull_finish(
+                self.conn,
+                pull_id,
+                int(self.clock()),
+                False,
+                err[:500],
+                bytes_=0,
+                lines=0,
+                blocks=0,
+                duplicates=0,
+                parse_errors=0,
+                rotated=0,
+            )
+            log.warning("pull failed (%s, attempt %d): %s", kind, attempt + 1, err)
+            if not retryable or attempt == retries:
+                break
+            base = self.cfg.pull_backoff_base * (2**attempt)
+            self._wait(base + random.uniform(0, self.cfg.pull_backoff_base))  # noqa: S311
+            if self.stop.is_set():
+                break
+        self._record_failure(err)
+        return False
+
+    def _record_failure(self, err: str) -> None:
+        now = int(self.clock())
+        self.failures += 1
+        status = "disk-low" if err.startswith("disk-low") else "failed"
+        if self.failures >= self.cfg.breaker_threshold:
+            self.breaker_until = now + self.cfg.breaker_cooldown_minutes * 60
+            status = "breaker-open"
+        store.meta_set(
+            self.conn,
+            status=status,
+            last_error=err[:500],
+            consecutive_failures=self.failures,
+            breaker_until=self.breaker_until,
+        )
+
+    # ------------------------------------------------------------------ loop
+
+    def _maintenance(self, now: int) -> None:
+        last_prune = int(store.meta_get(self.conn, "last_prune", "0") or 0)
+        if now - last_prune >= 86400:
+            retention.run(self.conn, self.cfg.log_dir, self.cfg.days_keep_data, now)
+            store.meta_set(self.conn, last_prune=now)
+        last_vacuum = int(store.meta_get(self.conn, "last_vacuum", "0") or 0)
+        if now - last_vacuum >= WEEK:
+            store.vacuum(self.conn)
+            store.meta_set(self.conn, last_vacuum=now)
+
+    def tick(self) -> None:
+        """One loop iteration."""
+        touch(self.cfg.health_path)
+        now = int(self.clock())
+        self._maintenance(now)
+
+        kind = store.claim_pull_requests(self.conn, now)
+        breaker_open = now < self.breaker_until
+        if kind is not None and not (kind == "follow" and breaker_open):
+            if now - self.last_ondemand < ONDEMAND_MIN_GAP:
+                self._wait(ONDEMAND_MIN_GAP - (now - self.last_ondemand))
+            self.last_ondemand = int(self.clock())
+            self.run_pull(kind)
+
+        now = int(self.clock())
+        if now >= self.next_pull and now >= self.breaker_until:
+            self.run_pull("scheduled")
+            interval = self.cfg.pull_interval_minutes * 60
+            nxt = self.next_pull + interval
+            now = int(self.clock())
+            self.next_pull = nxt if nxt > now else now + interval
+        shown_next = max(self.next_pull, self.breaker_until)
+        store.meta_set(self.conn, next_pull=shown_next)
+
+    def run_forever(self) -> None:
+        """Loop until ``stop`` is set."""
+        log.info("daemon started")
+        while not self.stop.is_set():
+            try:
+                self.tick()
+            except sqlite3.Error:
+                log.exception("database error in loop")
+            self.stop.wait(TICK_SECONDS)
+        log.info("daemon stopped")
+
+
+def main(cfg: Config) -> int:
+    """Daemon entry point."""
+    stop = threading.Event()
+
+    def _handle(signum: int, _frame: object) -> None:
+        log.info("signal %d: stopping", signum)
+        stop.set()
+
+    signal.signal(signal.SIGTERM, _handle)
+    signal.signal(signal.SIGINT, _handle)
+
+    conn = store.connect_rw(cfg.db_path)
+    for warning in reconcile_mirrors(conn):
+        log.warning("%s", warning)
+    cfg.export_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    puller = Puller(cfg, conn, Remote(cfg), NoopAttributor())
+    Daemon(cfg, conn, puller, stop=stop).run_forever()
+    conn.close()
+    return 0

@@ -1,0 +1,38 @@
+# Security
+
+## Reporting a vulnerability
+
+Use GitHub's private vulnerability reporting: **Security → Report a vulnerability** on this repository. Please don't open a public issue.
+
+## Threat model
+
+DNS block logs are browsing history: they show which apps and sites your household uses, and when. Treat the mirror and the database as sensitive.
+
+| Asset | Protection |
+|---|---|
+| SSH key to the Firewalla | Use a dedicated key, mounted read-only, mode 600. Restrict it on the Firewalla (below) |
+| Firewalla host identity | Pinned `known_hosts`, `StrictHostKeyChecking=yes`, `BatchMode=yes`, `UpdateHostKeys=no`. A changed key fails the pull and is never retried |
+| Block history | DB file 0600, mirror files 0600, folders 0750. Nothing is sent anywhere |
+| The Firewalla itself | Nothing is installed. The only writes are renaming and deleting its own `blocks.log.<epoch>` files (strict name check) plus `unbound-control log_reopen`, and `REMOTE_DELETE=false` turns even those off |
+| The UI | Reads the database only. The web UI is off by default, binds to `127.0.0.1`, and has no built-in login, so put an authenticating reverse proxy in front if you expose it |
+
+## Recommended authorized_keys entry on the Firewalla
+
+```
+from="<blocktop host IP>",no-pty,no-port-forwarding,no-agent-forwarding,no-X11-forwarding ssh-ed25519 AAAA… blocktop
+```
+
+A forced `command=` would need a wrapper script on the Firewalla, which goes against "install nothing". The options above limit where the key can be used from and what the session can do.
+
+## Container hardening
+
+- Runs as `1000:1000`; there is no root step at startup (`/data` is owned by 1000 in the image)
+- `read_only: true` root filesystem; `/tmp` is a `noexec,nosuid,nodev` tmpfs
+- `cap_drop: [ALL]`, `no-new-privileges`, pids and memory limits
+- Rootless Podman: `UserNS=keep-id:uid=1000,gid=1000`
+- Python dependencies are hash-pinned (`requirements.txt`, `--require-hashes`, wheels only)
+- CI: ruff, mypy (strict), pytest, Trivy (fails on fixable HIGH/CRITICAL), CodeQL, Dependabot; multi-arch images with provenance and SBOM
+
+## Secrets
+
+Any setting can be read from a file with `<NAME>_FILE`. Config errors name the variable, never its value. Remote command strings contain no secrets.

@@ -1,0 +1,38 @@
+# firewalla-unbound-blocktop
+
+htop-style terminal dashboard of what Unbound on a Firewalla blocks: top 20 blocked domains for the last hour, 24 hours, 7 days and 30 days, plus a live 5-minute view for "why is this app broken right now?". It runs in a hardened container on another Linux host and pulls Unbound's block log over SSH every hour.
+
+![blocktop dashboard](docs/screenshot.svg)
+
+> [!WARNING]
+> **AI warning:** this project was built heavily with Claude (Anthropic). Review it before you trust it with your network.
+
+Hobby project, not for profit. No thanks needed.
+
+## Prerequisites
+
+- Firewalla reachable on your LAN with SSH enabled
+- An SSH key already authorized on the Firewalla
+- Unbound block logging turned on (`log-local-actions: yes` to a dedicated logfile)
+- Docker, or rootless Podman with Quadlet, on the host that runs blocktop
+
+## Quick start
+
+```bash
+mkdir -p ~/firewalla-logs secrets && cp .env.example .env   # set FW_HOST, TZ
+cp ~/.ssh/firewalla_blocktop secrets/fw_ssh_key && chmod 600 secrets/fw_ssh_key
+ssh-keygen -F 192.168.1.1 -f ~/.ssh/known_hosts | grep -v '^#' > secrets/known_hosts
+docker compose up -d
+docker exec -it blocktop blocktop
+```
+
+Rootless Podman: use [`blocktop.container`](blocktop.container) (install steps are in its header).
+
+## Docs
+
+- [Configuration (all ENV variables)](docs/CONFIG.md)
+- [Firewalla side](docs/FIREWALLA.md)
+- [Architecture](docs/ARCHITECTURE.md)
+- [Security](SECURITY.md)
+
+MIT licensed.

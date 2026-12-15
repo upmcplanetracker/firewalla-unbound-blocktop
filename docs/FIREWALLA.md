@@ -1,0 +1,70 @@
+# Firewalla side
+
+blocktop never installs anything on the Firewalla and never edits its configuration. You make one small change yourself; after that, everything runs from the blocktop host over SSH.
+
+Verified on a Firewalla Gold Plus running Unbound 1.26.1 (December 2026).
+
+## One-time setup (you apply it)
+
+```bash
+U=/home/pi/.firewalla/run/unbound
+sudo install -d -o pi -g pi -m 0750 /log/blocktop
+cat > ~/.firewalla/config/unbound_local/blocktop-logging.conf <<'EOF'
+server:
+    use-syslog: no
+    logfile: "/log/blocktop/blocks.log"
+    log-time-ascii: no
+    log-local-actions: yes
+EOF
+sudo systemctl restart unbound
+```
+
+Check it worked (Unbound listens on `127.0.0.1:8953`; dnsmasq owns port 53):
+
+```bash
+LD_LIBRARY_PATH=$U $U/unbound-control -c $U/unbound.conf status     # "is running..."
+dig +short @127.0.0.1 -p 8953 example.com                           # an address
+LD_LIBRARY_PATH=$U $U/unbound-control -c $U/unbound.conf log_reopen # "ok"
+tail -n 5 /log/blocktop/blocks.log
+```
+
+To undo it: `rm ~/.firewalla/config/unbound_local/blocktop-logging.conf && sudo systemctl restart unbound`.
+
+Why these settings:
+
+- **`use-syslog: no`**: the default is `yes`, and while it's on Unbound ignores `logfile`.
+- **`log-time-ascii: no`**: timestamps are epoch seconds, which are always UTC and carry no year or DST ambiguity.
+- **`log-local-actions: yes`**: logs only local-zone hits (your blocklists). Don't use `log-queries`: it logs every query, which is a lot of writes to the eMMC, a lot of private data, and doesn't separate blocked from allowed queries anyway.
+- **`/log`** is a real eMMC partition (about 700 MB free on a Gold Plus); `/home` is an overlay.
+- **A `pi`-owned folder** means blocktop can rename and delete the log files without sudo. Unbound itself runs as `pi`.
+- The existing `verbosity: 1` in `unbound_local.conf` is left alone. The few non-block lines it produces are skipped.
+
+## What blocktop runs on the Firewalla
+
+Every command runs as `pi` over SSH and is built only from validated settings.
+
+| When | Command |
+|---|---|
+| Every pull | `find /log/blocktop -maxdepth 1 -type f -name 'blocks.log*' -printf '%i %s %f\n'` |
+| Every pull | `dd if=… iflag=skip_bytes,count_bytes skip=<offset> count=<n>` (reads only the new bytes) |
+| Small files only | `head -c <n> … \| sha256sum` (detects a reused inode) |
+| Rotation (daily or over `REMOTE_MAX_MB`) | `mv blocks.log blocks.log.<epoch>` (only if the target name doesn't exist) |
+| Rotation | `LD_LIBRARY_PATH=$U $U/unbound-control -c $U/unbound.conf log_reopen` |
+| After draining a rotated file | `tail -c +<start> blocks.log.<epoch> \| sha256sum` compared with the local mirror |
+| Only if the checksums match | `rm -f blocks.log.<epoch>` (names must match `blocks.log.<10 digits>`) |
+
+If `log_reopen` fails, the rename is undone straight away, so Unbound never writes to an orphaned file. Rotation then stays off and the Health view says so. blocktop never sends SIGHUP to Unbound or restarts it: either one is a full reload, which clears the cache and re-reads about a million zones.
+
+Set `REMOTE_DELETE=false` for strictly read-only operation. You then own log growth on the Firewalla.
+
+## Firewalla quirks blocktop handles
+
+- **Every block is logged twice.** dnsmasq forwards each query to Unbound twice, giving two lines with different source ports in the same second. `DEDUP_SECONDS=1` counts them once.
+- **The client is always `127.0.0.1`.** Unbound only sees dnsmasq, so per-device stats aren't possible from this log. The Clients view is off in v1.
+- **The bundled `unbound-control` needs `LD_LIBRARY_PATH`** to find its own `libhiredis`.
+- **Firewalla can restart Unbound on its own.** That's harmless: Unbound appends to the same file.
+- **Each line names the matching local-zone**, e.g. `rlcdn.com.` for `id.rlcdn.com.`. The drill-down shows it, and v2 will map it to a blocklist file.
+
+## Package rule
+
+Never use apt or dpkg on the Firewalla. Package changes go through Firewalla's own `apt-get.sh`. blocktop needs no packages: `find`, `dd`, `head`, `tail`, `sha256sum`, `mv` and `rm` are already there.

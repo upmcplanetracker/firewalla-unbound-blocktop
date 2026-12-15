@@ -1,0 +1,4 @@
+*
+!blocktop/
+!requirements.txt
+**/__pycache__

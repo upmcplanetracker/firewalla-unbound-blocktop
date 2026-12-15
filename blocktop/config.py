@@ -1,0 +1,277 @@
+"""Environment-driven configuration.
+
+Every setting comes from the environment. Any variable may instead be supplied
+as ``<NAME>_FILE`` pointing at a file whose (stripped) contents are the value,
+which keeps secrets out of ``podman inspect`` / ``docker inspect`` output.
+Validation is strict and happens once at startup; failures raise
+:class:`ConfigError` with every problem listed, and values are never echoed.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+DEFAULT_BLOCK_ACTIONS = (
+    "always_null,always_nxdomain,always_refuse,always_deny,refuse,deny,inform_deny"
+)
+_SAFE_REMOTE_PATH = re.compile(r"^/[A-Za-z0-9._/-]+$")
+_SAFE_NAME = re.compile(r"^[A-Za-z0-9._-]+$")
+_SAFE_HOST = re.compile(r"^[A-Za-z0-9.:-]+$")
+_SAFE_USER = re.compile(r"^[a-z_][a-z0-9_-]*$")
+_SAFE_SOURCE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+
+
+class ConfigError(Exception):
+    """Raised when the environment does not describe a valid configuration."""
+
+
+@dataclass(frozen=True)
+class Config:
+    """Validated, immutable runtime configuration."""
+
+    tz: ZoneInfo
+    tz_name: str
+    # Firewalla / SSH
+    fw_host: str
+    fw_port: int
+    fw_user: str
+    fw_ssh_key: Path
+    fw_known_hosts: Path
+    fw_log_dir: str
+    fw_log_name: str
+    fw_unbound_dir: str
+    source: str
+    # Pull
+    pull_interval_minutes: int
+    pull_timeout_seconds: int
+    pull_max_retries: int
+    pull_backoff_base: float
+    pull_startup_delay: int
+    ssh_connect_timeout: int
+    chunk_bytes: int
+    breaker_threshold: int
+    breaker_cooldown_minutes: int
+    # Remote lifecycle
+    remote_rotate_hours: int
+    remote_max_mb: int
+    remote_delete: bool
+    # Storage
+    log_dir: Path
+    db_path: Path
+    days_keep_data: int
+    min_free_mb: int
+    backfill_on_first_run: bool
+    # Parsing
+    block_actions: frozenset[str]
+    dedup_seconds: int
+    # Live
+    live_window_minutes: int
+    live_poll_seconds: int
+    live_follow_max_minutes: int
+    # UI
+    top_n: int
+    week_mode: str
+    ui_refresh_seconds: int
+    # Web
+    web_enabled: bool
+    web_host: str
+    web_port: int
+    # Misc
+    log_level: str
+    run_dir: Path = field(default=Path("/tmp/blocktop"))  # noqa: S108 - tmpfs in container
+
+    @property
+    def remote_log_path(self) -> str:
+        """Absolute path of the active Unbound block log on the Firewalla."""
+        return f"{self.fw_log_dir}/{self.fw_log_name}"
+
+    @property
+    def health_path(self) -> Path:
+        """Heartbeat file touched by the daemon loop."""
+        return self.db_path.parent / "health"
+
+    @property
+    def lock_path(self) -> Path:
+        """Advisory lock file preventing overlapping pulls."""
+        return self.db_path.parent / "pull.lock"
+
+    @property
+    def export_dir(self) -> Path:
+        """Directory for CSV/JSON exports from the UI."""
+        return self.db_path.parent / "exports"
+
+
+class _Env:
+    """Reads raw values, honouring ``*_FILE`` indirection, and collects errors."""
+
+    def __init__(self, env: Mapping[str, str]) -> None:
+        self._env = env
+        self.errors: list[str] = []
+
+    def raw(self, name: str) -> str | None:
+        file_var = f"{name}_FILE"
+        if self._env.get(file_var):
+            try:
+                return Path(self._env[file_var]).read_text(encoding="utf-8").strip()
+            except OSError as exc:
+                self.errors.append(f"{file_var}: cannot read file ({exc.strerror})")
+                return None
+        value = self._env.get(name)
+        return value.strip() if value is not None else None
+
+    def str_(
+        self,
+        name: str,
+        default: str | None = None,
+        pattern: re.Pattern[str] | None = None,
+        choices: tuple[str, ...] | None = None,
+    ) -> str:
+        value = self.raw(name)
+        if value is None or value == "":
+            if default is None:
+                self.errors.append(f"{name}: required")
+                return ""
+            value = default
+        if pattern is not None and not pattern.fullmatch(value):
+            self.errors.append(f"{name}: invalid format")
+        if choices is not None and value not in choices:
+            self.errors.append(f"{name}: must be one of {', '.join(choices)}")
+        return value
+
+    def int_(self, name: str, default: int, lo: int, hi: int) -> int:
+        value = self.raw(name)
+        if value is None or value == "":
+            return default
+        try:
+            parsed = int(value)
+        except ValueError:
+            self.errors.append(f"{name}: must be an integer")
+            return default
+        if not lo <= parsed <= hi:
+            self.errors.append(f"{name}: must be between {lo} and {hi}")
+        return parsed
+
+    def float_(self, name: str, default: float, lo: float, hi: float) -> float:
+        value = self.raw(name)
+        if value is None or value == "":
+            return default
+        try:
+            parsed = float(value)
+        except ValueError:
+            self.errors.append(f"{name}: must be a number")
+            return default
+        if not lo <= parsed <= hi:
+            self.errors.append(f"{name}: must be between {lo} and {hi}")
+        return parsed
+
+    def bool_(self, name: str, default: bool) -> bool:
+        value = self.raw(name)
+        if value is None or value == "":
+            return default
+        lowered = value.lower()
+        if lowered in {"1", "true", "yes", "on"}:
+            return True
+        if lowered in {"0", "false", "no", "off"}:
+            return False
+        self.errors.append(f"{name}: must be true or false")
+        return default
+
+    def readable_file(self, name: str, default: str | None = None) -> Path:
+        value = self.str_(name, default)
+        path = Path(value)
+        if value and not os.access(path, os.R_OK):
+            self.errors.append(f"{name}: file not readable")
+        return path
+
+
+def _parse_bind(env: _Env) -> tuple[str, int]:
+    bind = env.str_("WEB_BIND", "127.0.0.1:8080")
+    host, sep, port_s = bind.rpartition(":")
+    if not sep or not host or not port_s.isdigit() or not 1 <= int(port_s) <= 65535:
+        env.errors.append("WEB_BIND: must be host:port")
+        return "127.0.0.1", 8080
+    return host.strip("[]"), int(port_s)
+
+
+def load(env: Mapping[str, str] | None = None, *, require_ssh: bool = True) -> Config:
+    """Build a :class:`Config` from ``env`` (defaults to ``os.environ``).
+
+    ``require_ssh=False`` skips key/known_hosts checks for UI-only processes that
+    never open SSH connections.
+    """
+    e = _Env(os.environ if env is None else env)
+
+    tz_name = e.str_("TZ", "UTC")
+    try:
+        tz = ZoneInfo(tz_name)
+    except (ZoneInfoNotFoundError, ValueError):
+        e.errors.append("TZ: unknown time zone")
+        tz = ZoneInfo("UTC")
+
+    if require_ssh:
+        ssh_key = e.readable_file("FW_SSH_KEY", "/run/secrets/fw_ssh_key")
+        known_hosts = e.readable_file("FW_KNOWN_HOSTS", "/run/secrets/fw_known_hosts")
+    else:
+        ssh_key = Path(e.str_("FW_SSH_KEY", "/run/secrets/fw_ssh_key"))
+        known_hosts = Path(e.str_("FW_KNOWN_HOSTS", "/run/secrets/fw_known_hosts"))
+
+    block_actions_raw = e.str_("BLOCK_ACTIONS", DEFAULT_BLOCK_ACTIONS)
+    block_actions = frozenset(a.strip() for a in block_actions_raw.split(",") if a.strip())
+    if not block_actions:
+        e.errors.append("BLOCK_ACTIONS: must list at least one action")
+
+    web_host, web_port = _parse_bind(e)
+
+    cfg = Config(
+        tz=tz,
+        tz_name=tz_name,
+        fw_host=e.str_("FW_HOST", None if require_ssh else "unset", _SAFE_HOST),
+        fw_port=e.int_("FW_PORT", 22, 1, 65535),
+        fw_user=e.str_("FW_USER", "pi", _SAFE_USER),
+        fw_ssh_key=ssh_key,
+        fw_known_hosts=known_hosts,
+        fw_log_dir=e.str_("FW_LOG_DIR", "/log/blocktop", _SAFE_REMOTE_PATH).rstrip("/"),
+        fw_log_name=e.str_("FW_LOG_NAME", "blocks.log", _SAFE_NAME),
+        fw_unbound_dir=e.str_(
+            "FW_UNBOUND_DIR", "/home/pi/.firewalla/run/unbound", _SAFE_REMOTE_PATH
+        ).rstrip("/"),
+        source=e.str_("SOURCE_NAME", "firewalla", _SAFE_SOURCE),
+        pull_interval_minutes=e.int_("PULL_INTERVAL_MINUTES", 60, 5, 1440),
+        pull_timeout_seconds=e.int_("PULL_TIMEOUT_SECONDS", 300, 10, 3600),
+        pull_max_retries=e.int_("PULL_MAX_RETRIES", 3, 0, 10),
+        pull_backoff_base=e.float_("PULL_BACKOFF_BASE", 5.0, 0.0, 300.0),
+        pull_startup_delay=e.int_("PULL_STARTUP_DELAY", 10, 0, 3600),
+        ssh_connect_timeout=e.int_("SSH_CONNECT_TIMEOUT", 10, 1, 120),
+        chunk_bytes=e.int_("PULL_CHUNK_MB", 16, 1, 256) * 1024 * 1024,
+        breaker_threshold=e.int_("BREAKER_THRESHOLD", 5, 1, 100),
+        breaker_cooldown_minutes=e.int_("BREAKER_COOLDOWN_MINUTES", 60, 1, 1440),
+        remote_rotate_hours=e.int_("REMOTE_ROTATE_HOURS", 24, 1, 168),
+        remote_max_mb=e.int_("REMOTE_MAX_MB", 100, 1, 4096),
+        remote_delete=e.bool_("REMOTE_DELETE", True),
+        log_dir=Path(e.str_("LOG_DIR", "/data/logs")),
+        db_path=Path(e.str_("DB_PATH", "/data/db/blocktop.db")),
+        days_keep_data=e.int_("DAYS_KEEP_DATA", 30, 1, 365),
+        min_free_mb=e.int_("MIN_FREE_MB", 500, 0, 1_000_000),
+        backfill_on_first_run=e.bool_("BACKFILL_ON_FIRST_RUN", True),
+        block_actions=block_actions,
+        dedup_seconds=e.int_("DEDUP_SECONDS", 1, 0, 60),
+        live_window_minutes=e.int_("LIVE_WINDOW_MINUTES", 5, 1, 60),
+        live_poll_seconds=e.int_("LIVE_POLL_SECONDS", 10, 5, 300),
+        live_follow_max_minutes=e.int_("LIVE_FOLLOW_MAX_MINUTES", 15, 1, 120),
+        top_n=e.int_("TOP_N", 20, 5, 200),
+        week_mode=e.str_("WEEK_MODE", "rolling", choices=("rolling", "calendar")),
+        ui_refresh_seconds=e.int_("UI_REFRESH_SECONDS", 5, 1, 3600),
+        web_enabled=e.bool_("WEB_ENABLED", False),
+        web_host=web_host,
+        web_port=web_port,
+        log_level=e.str_("LOG_LEVEL", "INFO", choices=("DEBUG", "INFO", "WARNING", "ERROR")),
+        run_dir=Path(e.str_("RUN_DIR", "/tmp/blocktop")),  # noqa: S108 - tmpfs in container
+    )
+    if e.errors:
+        raise ConfigError("invalid configuration:\n  - " + "\n  - ".join(e.errors))
+    return cfg

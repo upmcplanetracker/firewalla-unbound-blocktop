@@ -1,0 +1,22 @@
+[1797353699] unbound[2144510:0] notice: init module 0: validator
+[1797353699] unbound[2144510:0] notice: init module 1: iterator
+[1797353699] unbound[2144510:0] info: start of service (unbound 1.26.1).
+[1797353699] unbound[2144510:0] info: generate keytag query _ta-4f66-9728. NULL IN
+[1797353713] unbound[2144510:0] info: rlcdn.com. always_null 127.0.0.1@7643 id.rlcdn.com. HTTPS IN
+[1797353713] unbound[2144510:0] info: rlcdn.com. always_null 127.0.0.1@58969 id.rlcdn.com. HTTPS IN
+[1797353713] unbound[2144510:0] info: rlcdn.com. always_null 127.0.0.1@39542 id.rlcdn.com. AAAA IN
+[1797353713] unbound[2144510:0] info: rlcdn.com. always_null 127.0.0.1@1045 id.rlcdn.com. AAAA IN
+[1797353713] unbound[2144510:0] info: rlcdn.com. always_null 127.0.0.1@18418 id.rlcdn.com. A IN
+[1797353713] unbound[2144510:0] info: rlcdn.com. always_null 127.0.0.1@3831 id.rlcdn.com. A IN
+[1797353713] unbound[2144510:0] info: w3-reporting.reddit.com. always_null 127.0.0.1@61378 w3-reporting.reddit.com. HTTPS IN
+[1797353713] unbound[2144510:0] info: w3-reporting.reddit.com. always_null 127.0.0.1@7128 w3-reporting.reddit.com. HTTPS IN
+[1797353714] unbound[2144510:0] info: w3-reporting.reddit.com. always_null 127.0.0.1@30021 w3-reporting.reddit.com. AAAA IN
+[1797353714] unbound[2144510:0] info: w3-reporting.reddit.com. always_null 127.0.0.1@41800 w3-reporting.reddit.com. AAAA IN
+[1797353714] unbound[2144510:0] info: w3-reporting.reddit.com. always_null 127.0.0.1@52006 w3-reporting.reddit.com. A IN
+[1797353714] unbound[2144510:0] info: w3-reporting.reddit.com. always_null 127.0.0.1@59003 w3-reporting.reddit.com. A IN
+[1797353715] unbound[2144510:0] info: error-tracking.reddit.com. always_null 127.0.0.1@25538 error-tracking.reddit.com. HTTPS IN
+[1797353715] unbound[2144510:0] info: error-tracking.reddit.com. always_null 127.0.0.1@19340 error-tracking.reddit.com. HTTPS IN
+[1797353715] unbound[2144510:0] info: error-tracking.reddit.com. always_null 127.0.0.1@58702 error-tracking.reddit.com. AAAA IN
+[1797353715] unbound[2144510:0] info: error-tracking.reddit.com. always_null 127.0.0.1@25919 error-tracking.reddit.com. AAAA IN
+[1797353715] unbound[2144510:0] info: error-tracking.reddit.com. always_null 127.0.0.1@6648 error-tracking.reddit.com. A IN
+[1797353715] unbound[2144510:0] info: error-tracking.reddit.com. always_null 127.0.0.1@33568 error-tracking.reddit.com. A IN
