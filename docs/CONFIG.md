@@ -82,8 +82,8 @@ All values are checked at startup. Bad config stops the container with exit code
 | Key | Action |
 |---|---|
 | `1` `2` `3` `4` / `Tab` | Domains · Clients (off in v1) · TLDs · Health |
-| `r` | Pull now, then open the Live window |
-| `L` | Live window without pulling |
+| `r` | Pull now; stays on the current view and refreshes when the pull finishes |
+| `L` | Open the Live window (last 5 minutes; `r` and `f` work inside it) |
 | `/` | Filter by domain substring (`Esc` clears it) |
 | `Enter` | Drill down: per-window counts, 24 h hourly sparkline, matching blocklist zone, query types |
 | `p` / `e` / `?` / `q` | Pause · export CSV+JSON to `/data/db/exports` · help · quit |
