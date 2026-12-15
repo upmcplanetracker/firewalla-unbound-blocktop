@@ -149,6 +149,13 @@ def _web() -> int:
     # textual-serve passes ``host`` straight to aiohttp, which accepts a list of hosts
     # (one socket per address): that is how both IPv4 and IPv6 are served.
     server.host = hosts  # type: ignore[assignment]
+    if not cfg.web_public_url:
+        # textual-serve's banner prints ``public_url``; per request it is replaced (see _Serve),
+        # so use it to show every address actually bound instead of just the first.
+        server.public_url = " and ".join(
+            f"http://[{h}]:{cfg.web_port}" if ":" in h else f"http://{h}:{cfg.web_port}"
+            for h in hosts
+        )
     server.serve()
     return 0
 
