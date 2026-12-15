@@ -1,0 +1,4 @@
+ads.example
+tracker.example
+shared.example
+cdn.shared2.example

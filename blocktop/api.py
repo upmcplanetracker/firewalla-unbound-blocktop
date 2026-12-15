@@ -38,6 +38,17 @@ def summary(reader: Reader, top: int = DEFAULT_TOP) -> dict[str, Any]:
                 "top": [
                     {"name": name, "count": n} for name, n in reader.top(w.since, "domain", "")
                 ][:top],
+                "lists": [
+                    {
+                        "name": c.name,
+                        "file": c.file,
+                        "removed": c.removed,
+                        "blocked": c.blocks,
+                        "share_pct": round(100.0 * c.blocks / blocked, 2) if blocked else None,
+                    }
+                    for c in (reader.lists_top(w.since) if cfg.lists_enabled else [])
+                    if c.blocks
+                ],
             }
         )
         flat[f"blocked_{w.key}"] = blocked

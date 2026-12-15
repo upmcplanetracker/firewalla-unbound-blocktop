@@ -14,6 +14,7 @@ DNS block logs are browsing history: they show which apps and sites your househo
 | Firewalla host identity | Pinned `known_hosts`, `StrictHostKeyChecking=yes`, `BatchMode=yes`, `UpdateHostKeys=no`. A changed key fails the pull and is never retried |
 | Block history | DB file 0600, mirror files 0600, folders 0750. Nothing is sent anywhere |
 | The Firewalla itself | Nothing is installed. The only writes are renaming and deleting its own `blocks.log.<epoch>` files (strict name check) plus `unbound-control log_reopen`, and `REMOTE_DELETE=false` turns even those off. `unbound-control stats_noreset` is read-only (`QSTATS_ENABLED=false` skips it). The drill-down's allow commands are only displayed; blocktop never runs them, and builds them only for names made of `a-z 0-9 . _ -` because names come from the log |
+| Blocklist files | Read-only: `find` + `dd` in `LIST_DIR`. File names from `find` are used only if they match a strict pattern, and are quoted |
 | Alerts | Off by default. Only status text is sent (no domains). `NOTIFY_TOKEN` is masked in logs; use `NOTIFY_TOKEN_FILE` |
 | The UI | Reads the database only. `/api/summary` has the same exposure as the web UI (top domains included), so the same rule applies. The web UI is off by default (`WEB_BIND` defaults to loopback), and it has no built-in login. If you publish it to your LAN, only trusted networks should reach it; otherwise put an authenticating reverse proxy in front |
 

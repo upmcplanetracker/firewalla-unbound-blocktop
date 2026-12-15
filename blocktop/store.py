@@ -11,7 +11,7 @@ import itertools
 import os
 import sqlite3
 from collections import Counter
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -21,7 +21,7 @@ from blocktop.attribute import Attributor
 from blocktop.parse import Event
 from blocktop.sites import site_of
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 LIVE_KEEP_SECONDS = 24 * 3600
 DAY = 86400
 
@@ -108,9 +108,34 @@ CREATE TABLE IF NOT EXISTS qstats(
 CREATE TABLE IF NOT EXISTS domains(
     domain     TEXT    PRIMARY KEY,
     first_seen INTEGER NOT NULL,
-    last_seen  INTEGER NOT NULL
+    last_seen  INTEGER NOT NULL,
+    zone       TEXT    NOT NULL DEFAULT ''  -- local-zone of the newest block (v3)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS domains_first ON domains(first_seen);
+-- Blocklist files on the Firewalla (v3). is_list=0: a .conf without block zones.
+CREATE TABLE IF NOT EXISTS lists(
+    file      TEXT    PRIMARY KEY,
+    name      TEXT    NOT NULL,
+    source    TEXT    NOT NULL DEFAULT '',
+    entries   INTEGER,                      -- "# Entries:" header, if any
+    zones     INTEGER NOT NULL,
+    mtime     INTEGER NOT NULL,
+    size      INTEGER NOT NULL,
+    indexed   INTEGER NOT NULL,
+    removed   INTEGER,                      -- epoch the file disappeared; NULL = current
+    is_list   INTEGER NOT NULL,
+    generated INTEGER NOT NULL DEFAULT 0    -- written by update_dns.sh
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS list_zones(
+    zone TEXT NOT NULL,
+    file TEXT NOT NULL,
+    PRIMARY KEY(zone, file)
+) WITHOUT ROWID;
+-- The list Unbound actually uses for each zone (first current file by name).
+CREATE TABLE IF NOT EXISTS zone_owner(
+    zone TEXT PRIMARY KEY,
+    file TEXT NOT NULL
+) WITHOUT ROWID;
 -- v2 notifications hook: unused in v1
 CREATE TABLE IF NOT EXISTS alerts_sent(key TEXT PRIMARY KEY, last_sent_utc INTEGER NOT NULL);
 """
@@ -160,6 +185,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
 
     v2 adds ``raw_blocks``, ``qstats`` and ``domains`` (created by the schema script);
     ``domains`` is backfilled once from ``hits`` so the Newly blocked view has a baseline.
+    v3 adds ``domains.zone`` (backfilled from ``hits``) and the blocklist tables.
     """
     row = conn.execute("SELECT v FROM meta WHERE k='schema_version'").fetchone()
     version = int(row[0]) if row else 0
@@ -170,6 +196,14 @@ def _migrate(conn: sqlite3.Connection) -> None:
             conn.execute(
                 "INSERT OR IGNORE INTO domains(domain, first_seen, last_seen)"
                 " SELECT domain, MIN(bucket), MAX(bucket) FROM hits GROUP BY domain"
+            )
+        if version and version < 3:
+            cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(domains)")}
+            if "zone" not in cols:
+                conn.execute("ALTER TABLE domains ADD COLUMN zone TEXT NOT NULL DEFAULT ''")
+            conn.execute(
+                "UPDATE domains SET zone = COALESCE((SELECT h.zone FROM hits h"
+                " WHERE h.domain = domains.domain ORDER BY h.bucket DESC LIMIT 1), '')"
             )
         meta_set(conn, schema_version=SCHEMA_VERSION)
 
@@ -272,15 +306,15 @@ def commit_chunk(
     """
     agg: Counter[tuple[int, str, str, str, str, str, str, str]] = Counter()
     daily: Counter[tuple[int, str]] = Counter()
-    seen: dict[str, tuple[int, int]] = {}
+    seen: dict[str, tuple[int, int, str]] = {}
     live: list[tuple[int, str, str, str, str, str, str]] = []
     live_floor = now - LIVE_KEEP_SECONDS
     for ev in events:
         lst = attributor.attribute(ev)
         agg[(ev.bucket, ev.domain, ev.zone, ev.qtype, ev.client, lst, ev.action, source)] += 1
         daily[(ev.ts - ev.ts % DAY, ev.domain)] += 1
-        lo, hi = seen.get(ev.domain, (ev.ts, ev.ts))
-        seen[ev.domain] = (min(lo, ev.ts), max(hi, ev.ts))
+        lo, hi, zone = seen.get(ev.domain, (ev.ts, ev.ts, ev.zone))
+        seen[ev.domain] = (min(lo, ev.ts), max(hi, ev.ts), ev.zone if ev.ts >= hi else zone)
         if ev.ts >= live_floor:
             live.append((ev.ts, ev.domain, ev.zone, ev.qtype, ev.client, lst, source))
     with transaction(conn):
@@ -290,10 +324,11 @@ def commit_chunk(
             list((raw or {}).items()),
         )
         conn.executemany(
-            "INSERT INTO domains(domain, first_seen, last_seen) VALUES(?,?,?)"
+            "INSERT INTO domains(domain, first_seen, last_seen, zone) VALUES(?,?,?,?)"
             " ON CONFLICT DO UPDATE SET first_seen = MIN(first_seen, excluded.first_seen),"
-            " last_seen = MAX(last_seen, excluded.last_seen)",
-            [(d, lo, hi) for d, (lo, hi) in seen.items()],
+            " last_seen = MAX(last_seen, excluded.last_seen),"
+            " zone = CASE WHEN excluded.last_seen >= last_seen THEN excluded.zone ELSE zone END",
+            [(d, lo, hi, z) for d, (lo, hi, z) in seen.items()],
         )
         conn.executemany(
             "INSERT INTO hits(bucket, domain, zone, qtype, client, list, action, source, n)"
@@ -383,6 +418,20 @@ def claim_pull_requests(conn: sqlite3.Connection, now: int) -> str | None:
 # --------------------------------------------------------------- queries
 
 
+_COUNTS_SQL = (
+    "SELECT domain, SUM(n) AS n FROM ("
+    " SELECT domain, n FROM hits WHERE bucket >= ? AND bucket < ? AND domain LIKE ?"
+    " UNION ALL"
+    " SELECT domain, n FROM hits_daily WHERE day >= ? AND domain LIKE ?"
+    ") GROUP BY domain"
+)
+
+
+def _counts_params(since: int, like: str) -> tuple[int, int, str, int, str]:
+    split = since + (-since) % DAY
+    return (since, split, like, split, like)
+
+
 def _domain_counts(conn: sqlite3.Connection, since: int, like: str) -> sqlite3.Cursor:
     """Exact per-domain counts since ``since``.
 
@@ -390,15 +439,7 @@ def _domain_counts(conn: sqlite3.Connection, since: int, like: str) -> sqlite3.C
     the rest. Long windows therefore scan ~1440x fewer rows; short windows stay
     entirely (or almost entirely) on minute buckets.
     """
-    split = since + (-since) % DAY
-    return conn.execute(
-        "SELECT domain, SUM(n) FROM ("
-        " SELECT domain, n FROM hits WHERE bucket >= ? AND bucket < ? AND domain LIKE ?"
-        " UNION ALL"
-        " SELECT domain, n FROM hits_daily WHERE day >= ? AND domain LIKE ?"
-        ") GROUP BY domain",
-        (since, split, like, split, like),
-    )
+    return conn.execute(_COUNTS_SQL, _counts_params(since, like))
 
 
 def top(
@@ -535,8 +576,16 @@ def prune(conn: sqlite3.Connection, cutoff: int, now: int) -> dict[str, int]:
             ("raw_blocks", "DELETE FROM raw_blocks WHERE bucket < ?", cutoff),
             ("qstats", "DELETE FROM qstats WHERE ts < ?", cutoff),
             ("domains", "DELETE FROM domains WHERE last_seen < ?", cutoff),
+            ("lists", "DELETE FROM lists WHERE removed IS NOT NULL AND removed < ?", cutoff),
+            (
+                "list_zones",
+                "DELETE FROM list_zones WHERE file NOT IN (SELECT file FROM lists) AND ? >= 0",
+                cutoff,
+            ),
         ):
             deleted[name] = conn.execute(sql, (arg,)).rowcount
+        if deleted["lists"]:
+            rebuild_zone_owner(conn)
     return deleted
 
 
@@ -710,3 +759,205 @@ def counts_between(
         )
         counts[key] += int(n)
     return counts
+
+
+# -------------------------------------------------------------- blocklists
+
+UNLISTED = "(unlisted)"
+
+
+@dataclass(frozen=True, slots=True)
+class ListFileRow:
+    """One file in ``LIST_DIR`` as indexed (``is_list`` False: no block zones)."""
+
+    file: str
+    name: str
+    source: str
+    entries: int | None
+    zones: int
+    mtime: int
+    size: int
+    indexed: int
+    removed: int | None
+    is_list: bool
+    generated: bool
+
+
+def _list_row(row: Sequence[object]) -> ListFileRow:
+    file, name, source, entries, zones, mtime, size, indexed, removed, is_list, gen = row
+    return ListFileRow(
+        str(file),
+        str(name),
+        str(source),
+        None if entries is None else int(str(entries)),
+        int(str(zones)),
+        int(str(mtime)),
+        int(str(size)),
+        int(str(indexed)),
+        None if removed is None else int(str(removed)),
+        bool(is_list),
+        bool(gen),
+    )
+
+
+_LIST_COLS = "file, name, source, entries, zones, mtime, size, indexed, removed, is_list, generated"
+
+
+def list_files_known(conn: sqlite3.Connection) -> dict[str, ListFileRow]:
+    """Every file ever indexed (lists and non-lists, current and removed)."""
+    return {
+        r.file: r
+        for r in map(_list_row, conn.execute(f"SELECT {_LIST_COLS} FROM lists"))  # noqa: S608 - constant
+    }
+
+
+def lists_all(conn: sqlite3.Connection) -> list[ListFileRow]:
+    """Blocklists only, current first, then by file name (Unbound's load order)."""
+    return [
+        _list_row(r)
+        for r in conn.execute(
+            f"SELECT {_LIST_COLS} FROM lists WHERE is_list=1"  # noqa: S608 - constant
+            " ORDER BY removed IS NOT NULL, file"
+        )
+    ]
+
+
+def list_replace(
+    conn: sqlite3.Connection, row: ListFileRow, zones: Iterable[str], *, batch: int = 50_000
+) -> None:
+    """Replace one file's metadata and zones (call inside a transaction)."""
+    conn.execute("DELETE FROM list_zones WHERE file=?", (row.file,))
+    conn.execute(
+        f"INSERT OR REPLACE INTO lists({_LIST_COLS}) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+        (
+            row.file,
+            row.name,
+            row.source,
+            row.entries,
+            row.zones,
+            row.mtime,
+            row.size,
+            row.indexed,
+            row.removed,
+            int(row.is_list),
+            int(row.generated),
+        ),
+    )
+    chunk: list[tuple[str, str]] = []
+    for zone in zones:
+        chunk.append((zone, row.file))
+        if len(chunk) >= batch:
+            conn.executemany("INSERT OR IGNORE INTO list_zones(zone, file) VALUES(?,?)", chunk)
+            chunk.clear()
+    if chunk:
+        conn.executemany("INSERT OR IGNORE INTO list_zones(zone, file) VALUES(?,?)", chunk)
+
+
+def list_mark_removed(conn: sqlite3.Connection, file: str, now: int) -> None:
+    """The file is gone from the Firewalla: keep its zones for history, flag it removed."""
+    conn.execute("UPDATE lists SET removed=? WHERE file=? AND removed IS NULL", (now, file))
+
+
+def rebuild_zone_owner(conn: sqlite3.Connection) -> None:
+    """Recompute which list owns each zone and the cross-list duplicate count.
+
+    Owner = the current file that sorts first (Unbound loads ``*.conf`` in name order and
+    keeps the first definition); removed lists only own zones no current list has.
+    """
+    conn.execute("DELETE FROM zone_owner")
+    conn.execute(
+        "INSERT INTO zone_owner(zone, file)"
+        " SELECT lz.zone, substr(MIN((CASE WHEN l.removed IS NULL THEN '0' ELSE '1' END)"
+        " || lz.file), 2)"
+        " FROM list_zones lz JOIN lists l ON l.file = lz.file GROUP BY lz.zone"
+    )
+    dups = conn.execute(
+        "SELECT COUNT(*) FROM (SELECT lz.zone FROM list_zones lz JOIN lists l"
+        " ON l.file = lz.file WHERE l.removed IS NULL GROUP BY lz.zone HAVING COUNT(*) > 1)"
+    ).fetchone()[0]
+    meta_set(conn, list_dup_zones=int(dups))
+
+
+@dataclass(frozen=True, slots=True)
+class ListCount:
+    """Blocks credited to one list in a window (``file`` empty = unlisted)."""
+
+    file: str
+    name: str
+    removed: bool
+    blocks: int
+    domains: int
+    overlap: int  # blocks of zones this list also has but another list owns
+
+
+def lists_top(conn: sqlite3.Connection, since: int) -> list[ListCount]:
+    """Blocks per owning list since ``since``, most first; unlisted zones grouped last-ish.
+
+    Attribution is at query time through ``domains.zone`` → ``zone_owner``, so it covers
+    all history and follows list changes.
+    """
+    params = _counts_params(since, "%")
+    with_c = f"WITH c AS ({_COUNTS_SQL}), cz AS (SELECT c.domain, c.n, d.zone FROM c LEFT JOIN domains d ON d.domain = c.domain)"  # noqa: S608, E501 - constants
+    owned = conn.execute(
+        f"{with_c} SELECT COALESCE(o.file, ''), SUM(cz.n), COUNT(*) FROM cz"  # noqa: S608
+        " LEFT JOIN zone_owner o ON o.zone = cz.zone GROUP BY 1",
+        params,
+    ).fetchall()
+    overlap = dict(
+        conn.execute(
+            f"{with_c} SELECT lz.file, SUM(cz.n) FROM cz"  # noqa: S608
+            " JOIN zone_owner o ON o.zone = cz.zone"
+            " JOIN list_zones lz ON lz.zone = cz.zone AND lz.file != o.file GROUP BY lz.file",
+            params,
+        ).fetchall()
+    )
+    meta = {r.file: r for r in lists_all(conn)}
+    out: list[ListCount] = []
+    for file, blocks, domains in owned:
+        f = str(file)
+        row = meta.get(f)
+        out.append(
+            ListCount(
+                f,
+                row.name if row else UNLISTED,
+                bool(row and row.removed),
+                int(blocks),
+                int(domains),
+                int(overlap.pop(f, 0) or 0),
+            )
+        )
+    for f, n in overlap.items():  # lists that only overlap (own nothing in the window)
+        row = meta.get(str(f))
+        if row:
+            out.append(ListCount(row.file, row.name, row.removed is not None, 0, 0, int(n)))
+    return sorted(out, key=lambda c: (c.file == "", -c.blocks, c.name))
+
+
+def zone_lists(
+    conn: sqlite3.Connection, zones: Iterable[str]
+) -> dict[str, list[tuple[str, bool, bool]]]:
+    """For each zone: ``[(list name, is_owner, removed)]``, owner first."""
+    out: dict[str, list[tuple[str, bool, bool]]] = {}
+    for zone in zones:
+        rows = conn.execute(
+            "SELECT l.name, lz.file = o.file, l.removed IS NOT NULL FROM list_zones lz"
+            " JOIN lists l ON l.file = lz.file LEFT JOIN zone_owner o ON o.zone = lz.zone"
+            " WHERE lz.zone = ? ORDER BY 2 DESC, l.removed IS NOT NULL, lz.file",
+            (zone,),
+        ).fetchall()
+        out[zone] = [(str(n), bool(owner), bool(rem)) for n, owner, rem in rows]
+    return out
+
+
+def owner_names(conn: sqlite3.Connection, domains: Iterable[str]) -> dict[str, str]:
+    """``domain → owning list name`` (domains whose zone is in no list are left out)."""
+    names: dict[str, str] = {}
+    for domain in domains:
+        row = conn.execute(
+            "SELECT l.name FROM domains d JOIN zone_owner o ON o.zone = d.zone"
+            " JOIN lists l ON l.file = o.file WHERE d.domain = ?",
+            (domain,),
+        ).fetchone()
+        if row:
+            names[domain] = str(row[0])
+    return names

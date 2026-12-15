@@ -21,6 +21,7 @@ DEFAULT_BLOCK_ACTIONS = (
     "always_null,always_nxdomain,always_refuse,always_deny,refuse,deny,inform_deny"
 )
 DEFAULT_WEB_BIND = "localhost:8080"
+DEFAULT_LIST_DIR = "/home/pi/.firewalla/config/unbound_local"
 DEFAULT_ALLOW_FILE = "/home/pi/.firewalla/config/unbound_local/00-blocktop-allow.conf"
 _SECRET_NAME = re.compile(r"PASS|SECRET|TOKEN", re.IGNORECASE)
 _SAFE_URL = re.compile(r"(https?://[A-Za-z0-9.\-\[\]:]+(/[A-Za-z0-9._~/-]*)?)?")
@@ -29,6 +30,7 @@ _SAFE_NAME = re.compile(r"^[A-Za-z0-9._-]+$")
 _SAFE_HOST = re.compile(r"^[A-Za-z0-9.:-]+$")
 _SAFE_USER = re.compile(r"^[a-z_][a-z0-9_-]*$")
 _SAFE_SOURCE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+_SAFE_GLOB = re.compile(r"[A-Za-z0-9*?._-]{1,64}")
 _SAFE_TOKEN = re.compile(r"[A-Za-z0-9._~+/=-]{0,512}")
 
 
@@ -70,6 +72,11 @@ class Config:
     qstats_enabled: bool
     allow_file: str
     allow_list_enabled: bool
+    # Blocklist attribution
+    lists_enabled: bool
+    list_dir: str
+    list_pattern: str
+    list_max_mb: int
     # Alerts
     notify_url: str
     notify_kind: str
@@ -314,6 +321,10 @@ def load(env: Mapping[str, str] | None = None, *, require_ssh: bool = True) -> C
         qstats_enabled=e.bool_("QSTATS_ENABLED", True),
         allow_file=e.str_("ALLOW_FILE", DEFAULT_ALLOW_FILE, _SAFE_REMOTE_PATH),
         allow_list_enabled=e.bool_("ALLOW_LIST_ENABLED", True),
+        lists_enabled=e.bool_("LISTS_ENABLED", True),
+        list_dir=e.str_("LIST_DIR", DEFAULT_LIST_DIR, _SAFE_REMOTE_PATH).rstrip("/"),
+        list_pattern=e.str_("LIST_PATTERN", "*.conf", _SAFE_GLOB),
+        list_max_mb=e.int_("LIST_MAX_MB", 256, 1, 2048),
         notify_url=e.str_("NOTIFY_URL", "", _SAFE_URL).rstrip("/"),
         notify_kind=e.str_("NOTIFY_KIND", "ntfy", choices=("ntfy", "webhook")),
         notify_token=e.str_("NOTIFY_TOKEN", "", _SAFE_TOKEN),

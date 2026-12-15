@@ -9,6 +9,10 @@ htop-style terminal dashboard of what Unbound on a Firewalla blocks: top 20 bloc
 
 Hobby project, not for profit. No thanks needed.
 
+## Works with firewalla-huge-blocklists
+
+[firewalla-huge-blocklists](https://github.com/upmcplanetracker/firewalla-huge-blocklists) builds big Unbound blocklists on the Firewalla; blocktop shows what they block and **which list blocked it** (`6 Lists`, drill-down, `/api/summary`). blocktop only reads the list files, needs no setup for them, and works without that repo too. Details: [Blocklists](docs/BLOCKLISTS.md).
+
 ## Prerequisites
 
 - Firewalla reachable on your LAN with SSH enabled
@@ -33,6 +37,7 @@ Optional browser UI (no login, so LAN or proxy only): set `WEB_ENABLED=true` and
 ## Docs
 
 - [Configuration (all ENV variables)](docs/CONFIG.md)
+- [Blocklists and firewalla-huge-blocklists](docs/BLOCKLISTS.md)
 - [Firewalla side](docs/FIREWALLA.md)
 - [Architecture](docs/ARCHITECTURE.md)
 - [Security](SECURITY.md)

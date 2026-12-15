@@ -47,6 +47,8 @@ Every command runs as `pi` over SSH and is built only from validated settings.
 |---|---|
 | Every pull (`QSTATS_ENABLED=true`) | `LD_LIBRARY_PATH=$U $U/unbound-control -c $U/unbound.conf stats_noreset` (read-only; counters are not reset) |
 | Every pull (`ALLOW_LIST_ENABLED=true`) | `if test -f <ALLOW_FILE>; then head -c 65536 -- <ALLOW_FILE>; fi` (read-only) |
+| Every pull (`LISTS_ENABLED=true`) | `find <LIST_DIR> -maxdepth 1 -type f -name '*.conf' ! -name '.*' -printf '%T@ %s %f\n'` (read-only) |
+| When a list file changed | `dd if=<LIST_DIR>/<file> bs=1M status=none` (read-only; names must match `[A-Za-z0-9_][A-Za-z0-9_.-]*`) |
 | Every pull | `find /log/blocktop -maxdepth 1 -type f -name 'blocks.log*' -printf '%i %s %f\n'` |
 | Every pull | `dd if=… iflag=skip_bytes,count_bytes skip=<offset> count=<n>` (reads only the new bytes) |
 | Small files only | `head -c <n> … \| sha256sum` (detects a reused inode) |
@@ -58,6 +60,10 @@ Every command runs as `pi` over SSH and is built only from validated settings.
 If `log_reopen` fails, the rename is undone straight away, so Unbound never writes to an orphaned file. Rotation then stays off and the Health view says so. blocktop never sends SIGHUP to Unbound or restarts it: either one is a full reload, which clears the cache and re-reads about a million zones.
 
 Set `REMOTE_DELETE=false` for strictly read-only operation. You then own log growth on the Firewalla.
+
+## Blocklists
+
+blocktop reads (never writes) the list files in `unbound_local/`, e.g. those built by [firewalla-huge-blocklists](https://github.com/upmcplanetracker/firewalla-huge-blocklists), to show which list blocked each domain. See [BLOCKLISTS.md](BLOCKLISTS.md).
 
 ## Allowing a domain
 
