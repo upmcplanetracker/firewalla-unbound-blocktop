@@ -12,7 +12,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from blocktop import retention, store
+from blocktop import alerts, retention, store
 from blocktop.attribute import NoopAttributor
 from blocktop.config import Config
 from blocktop.pull import DiskLowError, PullBusyError, Puller, reconcile_mirrors
@@ -44,6 +44,8 @@ class Daemon:
         puller: Puller,
         clock: Callable[[], float] = time.time,
         stop: threading.Event | None = None,
+        *,
+        sender: alerts.Sender | None = None,
     ) -> None:
         self.cfg = cfg
         self.conn = conn
@@ -55,6 +57,9 @@ class Daemon:
         self.breaker_until = int(store.meta_get(conn, "breaker_until", "0") or 0)
         self.next_pull = now + cfg.pull_startup_delay
         self.last_ondemand = 0
+        self.started = now
+        self.sender = sender or (alerts.http_sender(cfg) if cfg.notify_url else None)
+        self.next_alert_check = now + alerts.CHECK_EVERY
         store.meta_set(conn, next_pull=self.next_pull, status="starting")
 
     # --------------------------------------------------------------- waiting
@@ -199,6 +204,9 @@ class Daemon:
         touch(self.cfg.health_path)
         now = int(self.clock())
         self._maintenance(now)
+        if self.sender is not None and now >= self.next_alert_check:
+            alerts.check(self.conn, self.cfg, now, self.started, self.sender)
+            self.next_alert_check = now + alerts.CHECK_EVERY
 
         kind = store.claim_pull_requests(self.conn, now)
         breaker_open = now < self.breaker_until

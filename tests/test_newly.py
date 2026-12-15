@@ -26,11 +26,11 @@ def test_first_seen_and_newly_blocked(make_env) -> None:  # type: ignore[no-unty
     assert (first, last) == (T0, T0 + 3 * DAY)
     since = T0 + 2 * DAY
     assert store.newly_blocked(conn, since, 20) == [
-        ("new.example", T0 + 3 * DAY + 10, 2),
-        ("other.test", T0 + 3 * DAY + 30, 1),
+        ("new.example", T0 + 3 * DAY + 10, T0 + 3 * DAY + 20, 2),
+        ("other.test", T0 + 3 * DAY + 30, T0 + 3 * DAY + 30, 1),
     ]
     assert store.newly_blocked(conn, since, 20, substring="OTHER") == [
-        ("other.test", T0 + 3 * DAY + 30, 1)
+        ("other.test", T0 + 3 * DAY + 30, T0 + 3 * DAY + 30, 1)
     ]
 
 

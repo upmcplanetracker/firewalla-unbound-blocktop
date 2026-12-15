@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO
 
+from blocktop.allow import MAX_ALLOW_BYTES
 from blocktop.config import Config
 
 ROTATED_SUFFIX_RE = re.compile(r"^\.[0-9]{10}$")
@@ -228,6 +229,12 @@ class Remote:
         out = self._control("log_reopen")
         if b"ok" not in out:
             raise RemoteError("reopen", out.decode("utf-8", "replace").strip()[:200])
+
+    def read_allow_file(self) -> str:
+        """Contents of ``ALLOW_FILE`` (first 64 KiB), or ``""`` if it doesn't exist."""
+        path = shlex.quote(self.cfg.allow_file)
+        out = self._run(f"if test -f {path}; then head -c {MAX_ALLOW_BYTES} -- {path}; fi")
+        return out.decode("utf-8", "replace")
 
     def stats(self) -> tuple[int, int]:
         """``(total.num.queries, total.num.cachehits)`` without resetting the counters."""

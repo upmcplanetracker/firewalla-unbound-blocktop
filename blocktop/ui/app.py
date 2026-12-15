@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import csv
 import json
+from collections import Counter
 from datetime import datetime
 from typing import ClassVar
 
@@ -13,6 +14,7 @@ from textual import on
 from textual.app import App, ComposeResult
 from textual.binding import Binding, BindingType
 from textual.containers import Grid, Vertical, VerticalScroll
+from textual.css.query import NoMatches
 from textual.screen import ModalScreen, Screen
 from textual.timer import Timer
 from textual.widgets import ContentSwitcher, DataTable, Footer, Input, Sparkline, Static
@@ -27,6 +29,7 @@ from blocktop.ui.data import (
     ago,
     bar,
     collapse,
+    count_cell,
     fmt_local,
     truncate,
 )
@@ -45,6 +48,25 @@ VIEWS = {
 }
 NARROW = 120
 PCT_MIN_COVERAGE = 0.9  # show a window's block % only if stats cover this much of it
+
+
+MAX_ALLOW_SHOWN = 12
+
+
+def allow_lines(names: list[str], status: str | None, path: str) -> list[str]:
+    """Health-view lines listing what ``ALLOW_FILE`` allows, with how to undo."""
+    if status and status != "ok":
+        return [f"Allow list: {status}"]
+    if status is None:
+        return ["Allow list: not read yet (read on every pull)"]
+    if not names:
+        return [f"Allow list: none ({path})"]
+    shown = ", ".join(names[:MAX_ALLOW_SHOWN])
+    more = f" … +{len(names) - MAX_ALLOW_SHOWN}" if len(names) > MAX_ALLOW_SHOWN else ""
+    return [
+        f"Allow list ({len(names)}): {shown}{more}",
+        f"  undo: delete the line in {path}; now: unbound-control local_zone_remove <name>.",
+    ]
 
 
 def qstats_lines(qs: QueryStats | None, status: str | None) -> list[str]:
@@ -154,6 +176,10 @@ class DrillScreen(ModalScreen[None]):
             yield Static(self._bt_allow_text(), id="drill-allow")
 
     def _bt_allow_text(self) -> Text:
+        if self.domain in self.reader.allow_list():
+            t = Text("\nAlready in ALLOW_FILE ", style="bold green")
+            t.append("(as of the last pull; it takes effect at Unbound's next restart)\n")
+            return t
         t = Text("\nAllow it (run on the Firewalla; blocktop never runs these):\n", style="bold")
         if self.allow is None:
             t.append("no safe command for this name (unexpected characters)", style="yellow")
@@ -391,7 +417,7 @@ class BlocktopApp(App[None]):
             "Started", "Kind", "OK", "Bytes", "Lines", "Blocks", "Dup", "Errors", "Rotated", "Error"
         )
         self.query_one("#new-table", DataTable).add_columns(
-            "#", "Domain", "First blocked", "Count", ""
+            "#", "Domain", "First blocked", "Last blocked", "Count", ""
         )
         box = self.query_one("#filter", Input)
         box.can_focus = False
@@ -416,11 +442,14 @@ class BlocktopApp(App[None]):
     # ------------------------------------------------------------- refresh
 
     def _bt_tick_header(self) -> None:
-        self.query_one("#status", Static).update(header_text(self.reader))
+        # Timers can fire while the app is tearing down its screens: skip, don't crash.
+        with contextlib.suppress(NoMatches):
+            self.query_one("#status", Static).update(header_text(self.reader))
 
     def _bt_auto_refresh(self) -> None:
         if not self.paused:
-            self.refresh_data()
+            with contextlib.suppress(NoMatches):
+                self.refresh_data()
 
     def refresh_data(self) -> None:
         """Reload whichever view is active."""
@@ -452,7 +481,16 @@ class BlocktopApp(App[None]):
         tree = self.view == "domains" and self.grouped
         now = self.reader.now()
         self._bt_rows = {}
+        start = self.reader.history_start()
+        trend_view = "site" if tree else ("domain" if self.view == "domains" else "tld")
         for w in wins:
+            span = now - w.since
+            # Arrows only when the whole previous period of equal length is in the DB.
+            prev = (
+                self.reader.counts_between(w.since - span, w.since, trend_view)
+                if start is not None and start <= w.since - span
+                else None
+            )
             col = self.query_one(f"#c-{w.key}", Vertical)
             title = f"{w.title} · {self.reader.total(w.since):,} blocked"
             qs = self.reader.qstats(w.since)
@@ -464,7 +502,7 @@ class BlocktopApp(App[None]):
             cursor, cursor_key = table.cursor_row, self._bt_cursor_key(table)
             table.clear()
             if tree:
-                rows = self._bt_fill_tree(table, w.since, name_width)
+                rows = self._bt_fill_tree(table, w.since, name_width, prev)
             else:
                 kind = "domain" if self.view == "domains" else "tld"
                 rows = self.reader.top(w.since, kind, self.filter)
@@ -473,7 +511,7 @@ class BlocktopApp(App[None]):
                     table.add_row(
                         rank,
                         truncate(name, name_width),
-                        f"{n:,}",
+                        count_cell(n, None if prev is None else prev.get(name, 0)),
                         Text(bar(n, peak), style="red"),
                         key=f"d:{name}",
                     )
@@ -494,7 +532,11 @@ class BlocktopApp(App[None]):
             return None
 
     def _bt_fill_tree(
-        self, table: DataTable[object], since: int, name_width: int
+        self,
+        table: DataTable[object],
+        since: int,
+        name_width: int,
+        prev: Counter[str] | None = None,
     ) -> list[tuple[str, int]]:
         """Fill ``table`` with site rows (plus subdomain rows when open); return site totals."""
         groups = self.reader.top_sites(since, self.filter)
@@ -507,7 +549,7 @@ class BlocktopApp(App[None]):
             table.add_row(
                 rank,
                 truncate(f"{mark}{g.site}{extra}", name_width),
-                f"{g.total:,}",
+                count_cell(g.total, None if prev is None else prev.get(g.site, 0)),
                 Text(bar(g.total, peak), style="red"),
                 key=f"s:{g.site}",
             )
@@ -555,6 +597,8 @@ class BlocktopApp(App[None]):
         ]
         if cfg.qstats_enabled:
             lines += qstats_lines(self.reader.qstats(0), st.qstats)
+        if cfg.allow_list_enabled:
+            lines += allow_lines(self.reader.allow_list(), st.allow, cfg.allow_file)
         if st.last_error:
             lines.append(f"Last error: {st.last_error}")
         if st.warnings:
@@ -595,17 +639,18 @@ class BlocktopApp(App[None]):
         cursor_key = self._bt_cursor_key(table)
         table.clear()
         peak = rows[0][2] if rows else 0
-        name_width = max(20, (self.size.width or 160) - 50)
-        for rank, (domain, first, n) in enumerate(rows, 1):
+        name_width = max(20, (self.size.width or 160) - 80)
+        for rank, (domain, first, last, n) in enumerate(rows, 1):
             table.add_row(
                 rank,
                 truncate(domain, name_width),
                 f"{fmt_local(first, cfg.tz, '%m-%d %H:%M')} ({ago(first, now)})",
+                f"{fmt_local(last, cfg.tz, '%m-%d %H:%M')} ({ago(last, now)})",
                 f"{n:,}",
                 Text(bar(n, peak), style="red"),
                 key=f"d:{domain}",
             )
-        self._bt_rows = {"new": [(d, n) for d, _f, n in rows]}
+        self._bt_rows = {"new": [(d, n) for d, _f, _l, n in rows]}
         if table.row_count and cursor_key:
             with contextlib.suppress(Exception):  # row gone: cursor stays where it was
                 table.move_cursor(row=table.get_row_index(cursor_key))

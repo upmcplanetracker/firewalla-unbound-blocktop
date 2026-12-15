@@ -6,7 +6,8 @@ import subprocess
 
 import pytest
 
-from blocktop.allow import allow_commands, is_safe_domain
+from blocktop import store
+from blocktop.allow import allow_commands, is_safe_domain, parse_allow_file
 
 
 @pytest.mark.parametrize(
@@ -50,3 +51,27 @@ def test_persistent_command_is_idempotent(make_env, tmp_path) -> None:  # type: 
         'server:\n    local-zone: "a.example." transparent\n'
         '    local-zone: "b.example." transparent\n'
     )
+
+
+def test_parse_allow_file() -> None:
+    text = (
+        "server:\n"
+        '    local-zone: "a.example." transparent\n'
+        "    local-zone: B.example always_transparent  # comment\n"
+        '    local-zone: "c.example." always_null\n'
+        '    local-zone: "a.example." transparent\n'
+        '# local-zone: "d.example." transparent\n'
+    )
+    assert parse_allow_file(text) == ["a.example", "b.example"]
+
+
+def test_pull_reads_allow_file(make_env, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    allow = tmp_path / "00-allow.conf"
+    env = make_env(ALLOW_FILE=str(allow))
+    conn = env.conn()
+    env.puller(conn).pull()
+    assert store.meta_get(conn, "allow_list") == "[]"  # missing file = nothing allowed
+    allow.write_text('server:\n    local-zone: "x.example." transparent\n')
+    env.puller(conn).pull()
+    assert store.meta_get(conn, "allow_list") == '["x.example"]'
+    assert store.meta_get(conn, "allow_status") == "ok"

@@ -133,6 +133,14 @@ def _web() -> int:
     class _Serve(Server):
         """Build the browser's websocket URL from the request, not the bind address."""
 
+        async def _make_app(self):  # type: ignore[no-untyped-def]
+            app = await super()._make_app()
+            if cfg.api_enabled:
+                from blocktop.api import add_routes  # noqa: PLC0415
+
+                add_routes(app, cfg)
+            return app
+
         async def handle_index(self, request):  # type: ignore[no-untyped-def]
             if not cfg.web_public_url:
                 proto = request.headers.get("X-Forwarded-Proto", request.scheme)

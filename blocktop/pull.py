@@ -18,6 +18,7 @@ from __future__ import annotations
 import errno
 import fcntl
 import hashlib
+import json
 import logging
 import os
 import shutil
@@ -29,6 +30,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from blocktop import store
+from blocktop.allow import parse_allow_file
 from blocktop.attribute import Attributor
 from blocktop.config import Config
 from blocktop.parse import Deduper, parse_chunk
@@ -176,6 +178,8 @@ class Puller:
         if self.cfg.qstats_enabled:
             # Before `find`: every block Unbound logged up to the sample is drained below.
             self._sample_qstats()
+        if self.cfg.allow_list_enabled:
+            self._read_allow_list()
         remote_files = self.remote.list_files()
         self._sync(remote_files, stats, now, deadline, first_run)
 
@@ -202,6 +206,22 @@ class Puller:
         with store.transaction(self.conn):
             store.qstats_add(self.conn, self.cfg.source, ts, queries, cachehits)
             store.meta_set(self.conn, qstats_status="ok")
+
+    def _read_allow_list(self) -> None:
+        """Store the names in ``ALLOW_FILE`` for Health; never fails the pull itself."""
+        try:
+            names = parse_allow_file(self.remote.read_allow_file())
+        except RemoteError as exc:
+            if exc.kind in CONNECTIVITY_KINDS:
+                raise
+            store.meta_set(self.conn, allow_status=f"error: {str(exc)[:200]}")
+            return
+        store.meta_set(
+            self.conn,
+            allow_list=json.dumps(names),
+            allow_status="ok",
+            allow_checked=self._now(),
+        )
 
     def _sync(
         self,

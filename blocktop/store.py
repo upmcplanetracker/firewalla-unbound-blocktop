@@ -653,19 +653,60 @@ def query_stats(conn: sqlite3.Connection, since: int, source: str) -> QueryStats
 
 def newly_blocked(
     conn: sqlite3.Connection, since: int, limit: int, *, substring: str = ""
-) -> list[tuple[str, int, int]]:
+) -> list[tuple[str, int, int, int]]:
     """Domains first blocked (within retention) at or after ``since``.
 
-    Returns ``(domain, first_seen, blocks since `since`)``, most-blocked first.
+    Returns ``(domain, first_seen, last_seen, blocks since `since`)``, most-blocked first.
     """
     like = f"%{substring.lower()}%" if substring else "%"
     return [
-        (str(d), int(first), int(n))
-        for d, first, n in conn.execute(
-            "SELECT d.domain, d.first_seen, SUM(h.n) FROM domains d"
+        (str(d), int(first), int(last), int(n))
+        for d, first, last, n in conn.execute(
+            "SELECT d.domain, d.first_seen, d.last_seen, SUM(h.n) FROM domains d"
             " JOIN hits h ON h.domain = d.domain AND h.bucket >= ?"
             " WHERE d.first_seen >= ? AND d.domain LIKE ?"
-            " GROUP BY d.domain ORDER BY 3 DESC, 1 LIMIT ?",
+            " GROUP BY d.domain ORDER BY 4 DESC, 1 LIMIT ?",
             (since - since % 60, since, like, limit),
         )
     ]
+
+
+# ------------------------------------------------------------------ trends
+
+
+def counts_between(
+    conn: sqlite3.Connection, start: int, end: int, view: str = "domain"
+) -> Counter[str]:
+    """Blocked counts in ``[start, end)`` keyed by ``view``: ``domain``, ``site`` or ``tld``.
+
+    Whole UTC days inside the range come from the daily rollup; the ragged ends from
+    minute buckets, so long ranges stay cheap and the edges stay exact.
+    """
+    first_day = start + (-start) % DAY  # first midnight >= start
+    last_day = end - end % DAY  # last midnight <= end
+    if first_day >= last_day:
+        cur = conn.execute(
+            "SELECT domain, SUM(n) FROM hits WHERE bucket >= ? AND bucket < ? GROUP BY domain",
+            (start, end),
+        )
+    else:
+        cur = conn.execute(
+            "SELECT domain, SUM(n) FROM ("
+            " SELECT domain, n FROM hits WHERE bucket >= ? AND bucket < ?"
+            " UNION ALL SELECT domain, n FROM hits_daily WHERE day >= ? AND day < ?"
+            " UNION ALL SELECT domain, n FROM hits WHERE bucket >= ? AND bucket < ?"
+            ") GROUP BY domain",
+            (start, first_day, first_day, last_day, last_day, end),
+        )
+    counts: Counter[str] = Counter()
+    for domain, n in cur:
+        name = str(domain)
+        key = (
+            name
+            if view == "domain"
+            else site_of(name)
+            if view == "site"
+            else name.rsplit(".", 1)[-1]
+        )
+        counts[key] += int(n)
+    return counts

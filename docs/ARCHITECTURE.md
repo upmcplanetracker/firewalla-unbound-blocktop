@@ -49,7 +49,7 @@ Any `blocks.log.<epoch>` files left over from a crash are finished off by the ne
 | `qstats(source, ts, queries, cachehits)` | One `unbound-control stats_noreset` sample per pull |
 | `domains(domain, first_seen, last_seen)` | First/last block within retention; feeds the New view |
 | `pulls` / `pull_requests` / `meta` | History, the UI→daemon queue, and status |
-| `alerts_sent` | Hook for v2 notifications (unused) |
+| `alerts_sent(key, last_sent_utc)` | Alerts currently active and when each was last sent (dedup, cooldown, resolve) |
 
 `list` is `''` (unattributed) in v1. `''` is used instead of NULL so the upsert key stays unique. v2 hooks: `blocktop.attribute.Attributor` (no-op today), and the `source` column for more than one Firewalla.
 
@@ -59,10 +59,17 @@ Schema v2 adds the three tables above; on upgrade `domains` is backfilled once f
 
 Each pull samples Unbound's counters *before* listing the log, so every block logged up to the sample is drained by the same pull. Counters only go up until Unbound restarts; a lower sample is treated as a restart and counted from zero. dnsmasq forwards every query to Unbound twice, so the ratio is raw block lines ÷ Unbound queries (both doubled; the factor cancels) and real queries are estimated as Unbound's total × counted ÷ raw blocks. A window's interval runs from the last sample before it starts to the newest sample; its column shows the % only when samples cover at least 90% of it.
 
+## Trends, alerts, API
+
+- **Trends:** each count is compared with `[since − span, since)`, the previous period of the same length, via `counts_between` (daily rollup for whole UTC days, minute buckets at the ends). Skipped unless the DB covers that whole period.
+- **Alerts:** the daemon evaluates its own `meta` once a minute (`blocktop.alerts`); sending is stdlib `urllib` with a 10 s timeout.
+- **API:** `blocktop web` adds `/api/summary` to textual-serve's aiohttp app; each request opens its own read-only connection in a worker thread.
+- **Allow list:** each pull reads `ALLOW_FILE` and stores the parsed names in `meta.allow_list`.
+
 ## Windows
 
 1h, 24h, 7d and 30d are filtered to those no longer than `DAYS_KEEP_DATA`. If the database holds less history than a window covers, that column's footer says so, e.g. `partial: 9d, since Dec 6`.
 
 ## Out of scope for v1
 
-Per-blocklist attribution (RPZ, or pulling the lists and matching locally), notifications, Prometheus metrics / JSON API, multiple Firewallas, and the Clients view (Unbound only ever sees dnsmasq as the client).
+Per-blocklist attribution (RPZ: plan.md §17), Prometheus metrics, multiple Firewallas, and the Clients view (Unbound only ever sees dnsmasq as the client).
