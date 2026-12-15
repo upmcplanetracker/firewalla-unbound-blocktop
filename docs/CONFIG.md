@@ -82,8 +82,8 @@ All values are checked at startup. Bad config stops the container with exit code
 | Key | Action |
 |---|---|
 | `1` `2` `3` `4` / `Tab` | Domains · Clients (off in v1) · TLDs · Health |
-| `r` | Pull now, then open the Live window |
-| `L` | Live window without pulling |
+| `r` | Pull now; stays on the current view and refreshes when the pull finishes |
+| `L` | Open the Live window (last 5 minutes; `r` and `f` work inside it) |
 | `/` | Filter by domain substring (`Esc` clears it) |
 | `x` | Expand / collapse every site into a subdomain tree (default: collapsed to the registrable site, e.g. `doubleclick.net`) |
 | `g` | Group by site / flat list of full domains |

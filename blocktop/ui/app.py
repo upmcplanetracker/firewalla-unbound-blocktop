@@ -13,11 +13,13 @@ from textual.app import App, ComposeResult
 from textual.binding import Binding, BindingType
 from textual.containers import Grid, Vertical, VerticalScroll
 from textual.screen import ModalScreen, Screen
+from textual.timer import Timer
 from textual.widgets import ContentSwitcher, DataTable, Footer, Input, Sparkline, Static
 
 from blocktop.config import Config
 from blocktop.ui.data import STATUS_STYLE, Reader, ago, bar, collapse, fmt_local, truncate
 
+PULL_WAIT_SECONDS = 60  # how long `r` waits for the daemon before giving up
 MAX_CHILDREN = 15  # subdomain rows shown per expanded site
 VIEWS = {"domains": "1 Domains", "clients": "2 Clients", "tlds": "3 TLDs", "health": "4 Health"}
 NARROW = 120
@@ -55,8 +57,8 @@ class HelpScreen(ModalScreen[None]):
     TEXT = """[b]blocktop keys[/b]
 
   1 2 3 4    Domains · Clients · TLDs · Health
-  r          Pull now, then open the Live window
-  L          Open the Live window (no pull)
+  r          Pull now (stays on this view, refreshes when done)
+  L          Open the Live window
   /          Filter domains (Esc clears)
   x          Expand / collapse every site into its subdomains (tree)
   g          Group by site / flat list of full domains
@@ -270,6 +272,9 @@ class BlocktopApp(App[None]):
         self.paused = False
         self.filter = ""
         self._bt_rows: dict[str, list[tuple[str, int]]] = {}
+        self._bt_pull_base: tuple[int | None, int | None] = (None, None)
+        self._bt_pull_deadline = 0
+        self._bt_pull_timer: Timer | None = None
         self.grouped = True  # Domains view: collapse to registrable sites by default
         self._bt_all_open = False  # global expand state
         self._bt_flipped: set[str] = set()  # sites whose state differs from the global one
@@ -498,10 +503,34 @@ class BlocktopApp(App[None]):
         self.action_view(keys[(keys.index(self.view) + 1) % len(keys)])
 
     def action_pull_now(self) -> None:
-        """Request a pull and open the live window."""
+        """Request a pull and stay on the current view; refresh when the daemon finishes it."""
         if not self.reader.request_pull("manual"):
             self.notify("database not initialised yet: is the daemon running?", severity="warning")
-        self.push_screen(LiveScreen(self.reader))
+            return
+        st = self.reader.status()
+        self._bt_pull_base = (st.last_attempt, st.last_success)
+        self._bt_pull_deadline = self.reader.now() + PULL_WAIT_SECONDS
+        self.notify("pull requested")
+        if self._bt_pull_timer is None:
+            self._bt_pull_timer = self.set_interval(1, self._bt_poll_pull)
+
+    def _bt_poll_pull(self) -> None:
+        """Watch for the requested pull to finish, then refresh and report the outcome."""
+        st = self.reader.status()
+        done = (st.last_attempt, st.last_success) != self._bt_pull_base
+        if not done and self.reader.now() < self._bt_pull_deadline:
+            return
+        if self._bt_pull_timer is not None:
+            self._bt_pull_timer.stop()
+            self._bt_pull_timer = None
+        if not done:
+            self.notify("pull still pending: is the daemon running?", severity="warning")
+            return
+        self.refresh_data()
+        if st.last_error and st.last_attempt != st.last_success:
+            self.notify(f"pull failed: {st.last_error[:80]}", severity="error")
+        else:
+            self.notify("pull complete")
 
     def action_live(self) -> None:
         """Open the live window without pulling."""

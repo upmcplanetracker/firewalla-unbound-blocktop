@@ -61,7 +61,11 @@ async def test_dashboard_smoke(make_env) -> None:  # type: ignore[no-untyped-def
         await pilot.press("4")
         assert app.view == "health"
         await pilot.press("1")
-        await pilot.press("r")
+        await pilot.press("r")  # pull now: request only, stays on the dashboard
+        await pilot.pause()
+        assert not isinstance(app.screen, LiveScreen)
+        assert app._bt_pull_timer is not None
+        await pilot.press("L")
         await pilot.pause()
         assert isinstance(app.screen, LiveScreen)
         live = app.screen
