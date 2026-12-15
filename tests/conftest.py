@@ -126,11 +126,13 @@ def make_env(tmp_path: Path) -> Callable[..., Env]:
             "LOG_DIR": str(tmp_path / "data" / "logs"),
             "DB_PATH": str(tmp_path / "data" / "db" / "blocktop.db"),
             "RUN_DIR": str(tmp_path / "run"),
+            "LIST_DIR": str(tmp_path / "fw" / "unbound_local"),
             "MIN_FREE_MB": "0",
             "PULL_BACKOFF_BASE": "0",
         }
         env.update(overrides)
         cfg = config.load(env)
+        Path(cfg.list_dir).mkdir(parents=True, exist_ok=True)
         _write_fake_unbound(unbound_dir, fw_dir, cfg.fw_log_name)
         (fw_dir / cfg.fw_log_name).touch()
         return Env(cfg=cfg, fw_dir=fw_dir, unbound_dir=unbound_dir, clock=Clock())

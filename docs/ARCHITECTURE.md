@@ -48,12 +48,19 @@ Any `blocks.log.<epoch>` files left over from a crash are finished off by the ne
 | `raw_blocks(bucket, n)` | Every block line per minute, dnsmasq duplicates included (block-% numerator) |
 | `qstats(source, ts, queries, cachehits)` | One `unbound-control stats_noreset` sample per pull |
 | `domains(domain, first_seen, last_seen)` | First/last block within retention; feeds the New view |
+| `lists(file, name, source, entries, zones, mtime, size, indexed, removed, is_list, generated)` | Every `.conf` seen in `LIST_DIR`; `is_list=0` for files without block zones, `removed` once the file is gone |
+| `list_zones(zone, file)` | Zone index of all lists, removed ones included until they age out |
+| `zone_owner(zone, file)` | The list Unbound uses per zone (first current file by name); rebuilt when an index changes |
 | `pulls` / `pull_requests` / `meta` | History, the UI→daemon queue, and status |
 | `alerts_sent(key, last_sent_utc)` | Alerts currently active and when each was last sent (dedup, cooldown, resolve) |
 
 `list` is `''` (unattributed) in v1. `''` is used instead of NULL so the upsert key stays unique. v2 hooks: `blocktop.attribute.Attributor` (no-op today), and the `source` column for more than one Firewalla.
 
-Schema v2 adds the three tables above; on upgrade `domains` is backfilled once from `hits`.
+Schema v2 adds `raw_blocks`, `qstats`, `domains`; v3 adds `domains.zone` and the list tables. Upgrades backfill from `hits` once.
+
+## Blocklist attribution
+
+After each pull, `blocktop.lists` lists the files in `LIST_DIR`, copies those whose mtime/size changed, parses `local-zone` block lines and replaces that file's zones in one transaction, then rebuilds `zone_owner`. Attribution happens at query time: window counts per domain → `domains.zone` → `zone_owner` → `lists`, so history needs no rewrite. Details: [BLOCKLISTS.md](BLOCKLISTS.md).
 
 ## Block % and query rate
 
@@ -72,4 +79,4 @@ Each pull samples Unbound's counters *before* listing the log, so every block lo
 
 ## Out of scope for v1
 
-Per-blocklist attribution (RPZ: plan.md §17), Prometheus metrics, multiple Firewallas, and the Clients view (Unbound only ever sees dnsmasq as the client).
+RPZ (plan.md §17), Prometheus metrics, multiple Firewallas, and the Clients view (Unbound only ever sees dnsmasq as the client).

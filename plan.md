@@ -260,3 +260,12 @@ Goal: one build handles **local-zone only** (today), **RPZ only**, and **mixed**
 - **Allow helper:** RPZ hits get an RPZ-native allow (`<name> CNAME rpz-passthru.` in a local allow RPZ zone listed first) alongside the local-zone form; local-zone hits keep today's commands.
 - **Firewalla side (docs only, user applies):** `rpz:` clauses in an add-on conf under `unbound_local/` with `rpz-log: yes` and `rpz-log-name`; `module-config` must include `respip` (check Firewalla's template); compare RAM for large lists as RPZ vs local-zone on the Gold Plus.
 - **Before coding:** enable one small RPZ zone and capture ~20 real `rpz: applied` lines into `docs/samples/` (+ a mixed-hit check).
+
+## 18. v1.3: blocklist attribution (2026-12-15)
+Branch `feat/list-attribution`. Compatible with firewalla-huge-blocklists `update_dns.sh` (verified against its real `build_outputs` output, committed in `tests/fixtures/lists/`).
+- Discover `LIST_DIR/LIST_PATTERN` every pull; copy only files whose mtime/size changed; size re-checked after copy (atomic replace by update_dns.sh → discard, retry next pull).
+- Parse `local-zone` block lines + `# List/Source/Entries` header (name falls back to file stem); files without block zones remembered as non-lists.
+- Tables `lists`, `list_zones`, `zone_owner`; `domains.zone` (v3 migration). Attribution at query time → history attributed at once and follows list changes. Owner = first current file by name (Unbound keeps first definition); removed lists kept until `DAYS_KEEP_DATA`.
+- UI: `6 Lists` (per-window blocks + share, Overlap 24h, zones, file time; DEDUPE note), drill-down lists, `t` tags (flat view), Health lines; API `windows[].lists`; export.
+- Benchmark (1.2M zones): parse 2 s, insert 5 s, owner rebuild 0.7 s, ~90 MB DB (no `list_zones(file)` index: delete-by-file scan is 0.2 s).
+- Docs: README section, docs/BLOCKLISTS.md (how the two repos work together), CONFIG/FIREWALLA/ARCHITECTURE/SECURITY.

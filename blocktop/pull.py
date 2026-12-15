@@ -33,6 +33,7 @@ from blocktop import store
 from blocktop.allow import parse_allow_file
 from blocktop.attribute import Attributor
 from blocktop.config import Config
+from blocktop.lists import index_lists
 from blocktop.parse import Deduper, parse_chunk
 from blocktop.remote import Remote, RemoteError, RemoteFile, mirror_file_name
 from blocktop.store import FileState
@@ -186,6 +187,9 @@ class Puller:
         if self.cfg.remote_delete:
             self._maybe_rotate(remote_files, stats, deadline)
 
+        if self.cfg.lists_enabled:
+            self._index_lists()
+
         if first_run:
             store.meta_set(self.conn, initialized=now, last_rotate=now)
         return stats
@@ -206,6 +210,28 @@ class Puller:
         with store.transaction(self.conn):
             store.qstats_add(self.conn, self.cfg.source, ts, queries, cachehits)
             store.meta_set(self.conn, qstats_status="ok")
+
+    def _index_lists(self) -> None:
+        """Re-index changed blocklist files; never fails the pull itself."""
+        now = self._now()
+        try:
+            result = index_lists(
+                self.conn,
+                self.remote,
+                block_actions=self.cfg.block_actions,
+                tmp_path=self.cfg.db_path.parent / ".list.tmp",
+                max_bytes=self.cfg.list_max_mb * 1024 * 1024,
+                now=now,
+            )
+        except RemoteError as exc:
+            if exc.kind in CONNECTIVITY_KINDS:
+                raise
+            store.meta_set(self.conn, lists_status=f"error: {str(exc)[:200]}")
+            return
+        status = "ok" if not result.skipped else "skipped: " + ", ".join(result.skipped)[:300]
+        store.meta_set(self.conn, lists_status=status, lists_checked=now)
+        for name in result.removed:
+            log.info("list file %s is gone from the Firewalla: kept as removed", name)
 
     def _read_allow_list(self) -> None:
         """Store the names in ``ALLOW_FILE`` for Health; never fails the pull itself."""

@@ -23,6 +23,8 @@ from blocktop.allow import MAX_ALLOW_BYTES
 from blocktop.config import Config
 
 ROTATED_SUFFIX_RE = re.compile(r"^\.[0-9]{10}$")
+# Blocklist file names returned by `find` are only used if they look like this.
+LIST_FILE_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$")
 
 
 class RemoteError(Exception):
@@ -40,6 +42,15 @@ class RemoteFile:
     inode: int
     size: int
     name: str
+
+
+@dataclass(frozen=True, slots=True)
+class RemoteListFile:
+    """A candidate blocklist file in ``LIST_DIR``."""
+
+    name: str
+    mtime: int
+    size: int
 
 
 def ssh_prefix(cfg: Config) -> list[str]:
@@ -229,6 +240,31 @@ class Remote:
         out = self._control("log_reopen")
         if b"ok" not in out:
             raise RemoteError("reopen", out.decode("utf-8", "replace").strip()[:200])
+
+    def list_blocklist_files(self) -> list[RemoteListFile]:
+        """Files in ``LIST_DIR`` matching ``LIST_PATTERN`` (no dot files), with mtime and size."""
+        cmd = (
+            f"find {shlex.quote(self.cfg.list_dir)} -maxdepth 1 -type f "
+            f"-name {shlex.quote(self.cfg.list_pattern)} ! -name '.*' -printf '%T@ %s %f\\n'"
+        )
+        files: list[RemoteListFile] = []
+        for line in self._run(cmd).decode("utf-8", "replace").splitlines():
+            parts = line.split(" ", 2)
+            if len(parts) != 3 or not parts[1].isdigit() or not LIST_FILE_RE.fullmatch(parts[2]):
+                continue
+            try:
+                mtime = int(float(parts[0]))
+            except ValueError:
+                continue
+            files.append(RemoteListFile(parts[2], mtime, int(parts[1])))
+        return sorted(files, key=lambda f: f.name)
+
+    def read_blocklist_file(self, name: str, out: BinaryIO) -> None:
+        """Stream one list file into ``out`` (name re-checked; never a path)."""
+        if not LIST_FILE_RE.fullmatch(name):
+            raise RemoteError("refused", "unexpected list file name")
+        path = shlex.quote(f"{self.cfg.list_dir}/{name}")
+        self._run(f"dd if={path} bs=1M status=none", out=out)
 
     def read_allow_file(self) -> str:
         """Contents of ``ALLOW_FILE`` (first 64 KiB), or ``""`` if it doesn't exist."""

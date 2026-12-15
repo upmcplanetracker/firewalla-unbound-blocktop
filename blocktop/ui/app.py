@@ -8,6 +8,7 @@ import json
 from collections import Counter
 from datetime import datetime
 from typing import ClassVar
+from zoneinfo import ZoneInfo
 
 from rich.text import Text
 from textual import on
@@ -21,7 +22,7 @@ from textual.widgets import ContentSwitcher, DataTable, Footer, Input, Sparkline
 
 from blocktop.allow import allow_commands
 from blocktop.config import Config
-from blocktop.store import QueryStats
+from blocktop.store import UNLISTED, ListFileRow, QueryStats
 from blocktop.ui.data import (
     STATUS_STYLE,
     Cooldown,
@@ -45,12 +46,34 @@ VIEWS = {
     "tlds": "3 TLDs",
     "health": "4 Health",
     "new": "5 New",
+    "lists": "6 Lists",
 }
 NARROW = 120
 PCT_MIN_COVERAGE = 0.9  # show a window's block % only if stats cover this much of it
 
 
 MAX_ALLOW_SHOWN = 12
+
+
+def store_unlisted() -> str:
+    """Label for blocks whose zone is in no indexed list."""
+    return UNLISTED
+
+
+def list_lines(
+    rows: list[ListFileRow], status: str | None, checked: int | None, now: int, tz: ZoneInfo
+) -> list[str]:
+    """Health-view lines for indexed blocklists."""
+    head = f"Blocklists: {status or 'not indexed yet'} (checked {ago(checked, now)})"
+    lines = [head]
+    for r in rows:
+        state = f"removed {fmt_local(r.removed, tz, '%m-%d')}" if r.removed else "current"
+        entries = f", header says {r.entries:,}" if r.entries is not None else ""
+        lines.append(
+            f"  {r.name:<20} {r.zones:>10,} zones{entries}  file {r.file} "
+            f"{fmt_local(r.mtime, tz, '%m-%d %H:%M')}  [{state}]"
+        )
+    return lines
 
 
 def allow_lines(names: list[str], status: str | None, path: str) -> list[str]:
@@ -113,7 +136,8 @@ class HelpScreen(ModalScreen[None]):
     BINDINGS: ClassVar[list[BindingType]] = [Binding("escape,q,question_mark", "dismiss", "Close")]
     TEXT = """[b]blocktop keys[/b]
 
-  1 2 3 4 5  Domains · Clients · TLDs · Health · New
+  1 2 3 4 5 6  Domains · Clients · TLDs · Health · New · Lists
+  t          Blocklist tag on each domain (flat list, g)
   r          Pull now (stays on this view, refreshes when done;
              extra presses are ignored until it finishes)
   L          Open the Live window
@@ -172,8 +196,32 @@ class DrillScreen(ModalScreen[None]):
             yield Static(
                 "Matched blocklist zone(s): " + ", ".join(f"{z} ({n})" for z, n in d.zones[:8])
             )
+            if cfg.lists_enabled:
+                yield Static(self._bt_lists_text([z for z, _n in d.zones[:4]]), id="drill-lists")
             yield Static("Query types: " + ", ".join(f"{q} {n}" for q, n in d.qtypes[:8]))
             yield Static(self._bt_allow_text(), id="drill-allow")
+
+    def _bt_lists_text(self, zones: list[str]) -> Text:
+        """Which blocklist(s) hold each matched zone; the one Unbound uses is marked."""
+        found = self.reader.zone_lists(zones)
+        t = Text("Lists: ")
+        for i, zone in enumerate(zones):
+            if i:
+                t.append("  │  ")
+            if len(zones) > 1:
+                t.append(f"{zone} → ", style="dim")
+            entries = found.get(zone) or []
+            if not entries:
+                t.append(store_unlisted(), style="yellow")
+                continue
+            for j, (name, owner, removed) in enumerate(entries):
+                if j:
+                    t.append(", ")
+                label = name + (" (removed)" if removed else "")
+                t.append(label, style="bold" if owner else "")
+                if owner and len(entries) > 1:
+                    t.append(" (used)", style="green")
+        return t
 
     def _bt_allow_text(self) -> Text:
         if self.domain in self.reader.allow_list():
@@ -333,7 +381,8 @@ class BlocktopApp(App[None]):
     #tops { grid-size: 4; grid-gutter: 0 1; height: 1fr; }
     .col { border: round $primary; height: 1fr; }
     .col DataTable { height: 1fr; }
-    #health, #clients, #new { height: 1fr; }
+    #health, #clients, #new, #lists { height: 1fr; }
+    #lists-table { height: 1fr; }
     #new-table { height: 1fr; }
     #drill, #help-body { width: 90; height: auto; border: thick $accent; padding: 1 2;
                          background: $surface; }
@@ -356,6 +405,8 @@ class BlocktopApp(App[None]):
         Binding("3", "view('tlds')", "TLDs", show=False),
         Binding("4", "view('health')", "Health", show=False),
         Binding("5", "view('new')", "New", show=False),
+        Binding("6", "view('lists')", "Lists", show=False),
+        Binding("t", "tags", "List tags", show=False),
         Binding("tab", "next_view", "Next view", show=False),
         Binding("escape", "clear_filter", "Clear", show=False),
     ]
@@ -374,6 +425,7 @@ class BlocktopApp(App[None]):
         self._bt_pull_cooldown = Cooldown(PULL_KEY_COOLDOWN)
         self._bt_export_cooldown = Cooldown(EXPORT_KEY_COOLDOWN)
         self.grouped = True  # Domains view: collapse to registrable sites by default
+        self.list_tags = False  # flat Domains view: show each domain's blocklist
         self._bt_all_open = False  # global expand state
         self._bt_flipped: set[str] = set()  # sites whose state differs from the global one
 
@@ -408,6 +460,9 @@ class BlocktopApp(App[None]):
             with Vertical(id="new"):
                 yield Static(id="new-summary")
                 yield DataTable(id="new-table", cursor_type="row", zebra_stripes=True)
+            with Vertical(id="lists"):
+                yield Static(id="lists-summary")
+                yield DataTable(id="lists-table", cursor_type="row", zebra_stripes=True)
         yield Footer()
 
     def on_mount(self) -> None:
@@ -468,6 +523,8 @@ class BlocktopApp(App[None]):
             self._bt_refresh_health()
         elif self.view == "new":
             self._bt_refresh_new()
+        elif self.view == "lists":
+            self._bt_refresh_lists()
 
     def _bt_is_open(self, site: str) -> bool:
         return self._bt_all_open != (site in self._bt_flipped)
@@ -507,10 +564,21 @@ class BlocktopApp(App[None]):
                 kind = "domain" if self.view == "domains" else "tld"
                 rows = self.reader.top(w.since, kind, self.filter)
                 peak = rows[0][1] if rows else 0
+                tags = (
+                    self.reader.owner_names([r[0] for r in rows])
+                    if self.list_tags and kind == "domain"
+                    else {}
+                )
                 for rank, (name, n) in enumerate(rows, 1):
+                    tag = tags.get(name, "")
+                    label = Text(
+                        truncate(name, max(8, name_width - len(tag) - 3) if tag else name_width)
+                    )
+                    if tag:
+                        label.append(f" · {tag}", style="dim cyan")
                     table.add_row(
                         rank,
-                        truncate(name, name_width),
+                        label,
                         count_cell(n, None if prev is None else prev.get(name, 0)),
                         Text(bar(n, peak), style="red"),
                         key=f"d:{name}",
@@ -599,6 +667,8 @@ class BlocktopApp(App[None]):
             lines += qstats_lines(self.reader.qstats(0), st.qstats)
         if cfg.allow_list_enabled:
             lines += allow_lines(self.reader.allow_list(), st.allow, cfg.allow_file)
+        if cfg.lists_enabled:
+            lines += list_lines(self.reader.lists_all(), st.lists, st.lists_checked, now, cfg.tz)
         if st.last_error:
             lines.append(f"Last error: {st.last_error}")
         if st.warnings:
@@ -619,6 +689,67 @@ class BlocktopApp(App[None]):
                 rot,
                 (str(err or ""))[:60],
             )
+
+    def _bt_refresh_lists(self) -> None:
+        cfg, st, now = self.cfg, self.reader.status(), self.reader.now()
+        wins = self.reader.windows()
+        table = self.query_one("#lists-table", DataTable)
+        if not table.columns:
+            table.add_columns(
+                "List", *[w.title for w in wins], "Overlap 24h", "Zones", "File updated"
+            )
+        per_window = {w.key: {c.file: c for c in self.reader.lists_top(w.since)} for w in wins}
+        totals = {k: sum(c.blocks for c in v.values()) for k, v in per_window.items()}
+        ref = "24h" if "24h" in per_window else wins[0].key
+        meta = {r.file: r for r in self.reader.lists_all()}
+        files = [r.file for r in meta.values()]
+        if any("" in v for v in per_window.values()):
+            files.append("")
+        t = Text()
+        t.append(" Blocks per blocklist ", style="bold reverse")
+        current = [r for r in meta.values() if r.removed is None]
+        t.append(f"  {len(current)} lists, {sum(r.zones for r in current):,} zones")
+        t.append(f"  │ indexed {ago(st.lists_checked, now)}")
+        if st.lists and st.lists != "ok":
+            t.append(f"\n {st.lists}", style="yellow")
+        if not cfg.lists_enabled:
+            t.append("\n LISTS_ENABLED=false: list attribution is off", style="yellow")
+        elif len(current) > 1 and st.list_dup_zones == 0:
+            t.append(
+                "\n No zone is in more than one list (update_dns.sh DEDUPE=true): each block is "
+                "credited to the first list in blocklists.env that has the domain.",
+                style="dim",
+            )
+        elif st.list_dup_zones:
+            t.append(
+                f"\n {st.list_dup_zones:,} zones are in more than one list: Unbound uses the "
+                "file that sorts first; Overlap = blocks another list also has.",
+                style="dim",
+            )
+        self.query_one("#lists-summary", Static).update(t)
+        cursor_key = self._bt_cursor_key(table)
+        table.clear()
+        self._bt_rows = {}
+        for f in files:
+            row = meta.get(f)
+            name = row.name if row else store_unlisted()
+            if row and row.removed:
+                name += " (removed)"
+            cells: list[object] = [Text(name, style="yellow" if not row else "")]
+            for w in wins:
+                c = per_window[w.key].get(f)
+                n = c.blocks if c else 0
+                share = 100.0 * n / totals[w.key] if totals[w.key] else 0.0
+                cells.append(f"{n:,} · {share:.0f}%" if n else "-")
+                self._bt_rows.setdefault(w.key, []).append((name, n))
+            ov = per_window[ref].get(f)
+            cells.append(f"{ov.overlap:,}" if ov and ov.overlap else "-")
+            cells.append(f"{row.zones:,}" if row else "")
+            cells.append(fmt_local(row.mtime, cfg.tz, "%m-%d %H:%M") if row else "")
+            table.add_row(*cells, key=f"l:{f}")
+        if table.row_count and cursor_key:
+            with contextlib.suppress(Exception):
+                table.move_cursor(row=table.get_row_index(cursor_key))
 
     def _bt_refresh_new(self) -> None:
         cfg, now = self.cfg, self.reader.now()
@@ -666,10 +797,13 @@ class BlocktopApp(App[None]):
             "clients": "clients",
             "health": "health",
             "new": "new",
+            "lists": "lists",
         }
         self.query_one("#switch", ContentSwitcher).current = target[view]
         if view == "new":
             self.query_one("#new-table", DataTable).focus()
+        elif view == "lists":
+            self.query_one("#lists-table", DataTable).focus()
         elif target[view] == "tops":
             self.query_one("#tops DataTable", DataTable).focus()
         self.refresh_data()
@@ -772,6 +906,13 @@ class BlocktopApp(App[None]):
         self._bt_flipped.clear()
         self.refresh_data()
 
+    def action_tags(self) -> None:
+        """Toggle blocklist tags on rows of the flat Domains view."""
+        self.list_tags = not self.list_tags
+        if self.list_tags and self.grouped:
+            self.notify("list tags show in the flat list: press g")
+        self.refresh_data()
+
     def action_group(self) -> None:
         """Toggle grouped-by-site vs flat full-domain list."""
         self.grouped = not self.grouped
@@ -781,8 +922,8 @@ class BlocktopApp(App[None]):
         """Write the current view to CSV and JSON under the exports dir (rate-limited)."""
         if not self._bt_export_cooldown.ready():
             return
-        if self.view not in {"domains", "tlds", "new"}:
-            self.notify("export works in Domains, TLDs and New views", severity="warning")
+        if self.view not in {"domains", "tlds", "new", "lists"}:
+            self.notify("export works in Domains, TLDs, New and Lists views", severity="warning")
             return
         out_dir = self.cfg.export_dir
         try:

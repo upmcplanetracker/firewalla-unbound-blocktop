@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import re
+import shutil
 import time
+from pathlib import Path
 
 from blocktop import store
 from blocktop.ui.app import BlocktopApp, LiveScreen
@@ -201,3 +203,42 @@ async def test_trends_last_seen_and_allow_list(make_env, tmp_path) -> None:  # t
         await pilot.press("enter")  # first row: up.example (3)
         await pilot.pause()
         assert "Already in ALLOW_FILE" in str(app.screen.query_one("#drill-allow").render())
+
+
+async def test_lists_view_drill_and_tags(make_env) -> None:  # type: ignore[no-untyped-def]
+    env = make_env(DEDUP_SECONDS="0", DAYS_KEEP_DATA="1")  # 2 columns: names fit
+    fixtures = Path(__file__).parent / "fixtures" / "lists" / "nodedupe"
+    for f in fixtures.glob("*.conf"):
+        shutil.copy(f, Path(env.cfg.list_dir) / f.name)
+    now = int(time.time())
+    env.append(
+        block_line(now - 60, "x.ads.example", zone="ads.example")
+        + block_line(now - 50, "shared.example")
+        + block_line(now - 40, "mal.example")
+        + block_line(now - 30, "other.unlisted.example", zone="unlisted.example")
+    )
+    env.clock.now = now
+    conn = env.conn()
+    env.puller(conn).pull()
+    app = BlocktopApp(env.cfg)
+    async with app.run_test(size=(180, 40)) as pilot:
+        await pilot.press("6")
+        await pilot.pause()
+        table = app.query_one("#lists-table")
+        rows = [[str(c) for c in table.get_row_at(i)] for i in range(table.row_count)]
+        assert [r[0] for r in rows] == ["hagezi_pro", "oisd_big", "(unlisted)"]
+        assert rows[0][1] == "2 · 50%" and rows[1][1] == "1 · 25%"
+        assert "zones are in more than one list" in str(app.query_one("#lists-summary").render())
+        await pilot.press("1", "g", "t")  # flat domains with list tags
+        await pilot.pause()
+        t1 = app.query_one("#t-1h")
+        labels = {str(t1.get_row_at(i)[1]) for i in range(t1.row_count)}
+        assert "shared.example · hagezi_pro" in labels and "other.unlisted.example" in labels
+        app.query_one("#t-1h").focus()
+        for i in range(t1.row_count):
+            if str(t1.get_row_at(i)[1]).startswith("shared.example"):
+                t1.move_cursor(row=i)
+        await pilot.press("enter")
+        await pilot.pause()
+        text = str(app.screen.query_one("#drill-lists").render())
+        assert text == "Lists: hagezi_pro (used), oisd_big"

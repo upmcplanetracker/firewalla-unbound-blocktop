@@ -133,6 +133,9 @@ class Status:
     stale: bool
     qstats: str | None = None  # last query-stats sampling outcome ("ok" / "error: …")
     allow: str | None = None  # last ALLOW_FILE read outcome
+    lists: str | None = None  # last blocklist indexing outcome
+    lists_checked: int | None = None
+    list_dup_zones: int = 0  # zones defined by more than one current list
 
 
 class Reader:
@@ -187,6 +190,9 @@ class Reader:
             stale=stale,
             qstats=meta.get("qstats_status"),
             allow=meta.get("allow_status"),
+            lists=meta.get("lists_status"),
+            lists_checked=num("lists_checked"),
+            list_dup_zones=num("list_dup_zones") or 0,
         )
 
     def windows(self) -> list[Window]:
@@ -251,6 +257,26 @@ class Reader:
         except ValueError:
             return []
         return [str(n) for n in names] if isinstance(names, list) else []
+
+    def lists_top(self, since: int) -> list[store.ListCount]:
+        """Blocks per owning blocklist in a window."""
+        conn = self.conn()
+        return store.lists_top(conn, since) if conn else []
+
+    def lists_all(self) -> list[store.ListFileRow]:
+        """Indexed blocklists (current first)."""
+        conn = self.conn()
+        return store.lists_all(conn) if conn else []
+
+    def zone_lists(self, zones: list[str]) -> dict[str, list[tuple[str, bool, bool]]]:
+        """Lists containing each zone (owner first)."""
+        conn = self.conn()
+        return store.zone_lists(conn, zones) if conn else {}
+
+    def owner_names(self, domains: list[str]) -> dict[str, str]:
+        """Owning list name per domain."""
+        conn = self.conn()
+        return store.owner_names(conn, domains) if conn else {}
 
     def history_start(self) -> int | None:
         """Earliest minute bucket held (how much baseline there is)."""

@@ -38,5 +38,8 @@ async def test_summary(make_env) -> None:  # type: ignore[no-untyped-def]
         assert len(body["windows"][0]["top"]) == 2
         assert body["new_domains"] == 3
         assert body["query_stats"]["unbound_queries"] == 180
+        assert body["windows"][0]["lists"] == [
+            {"name": "(unlisted)", "file": "", "removed": False, "blocked": 9, "share_pct": 100.0}
+        ]
         assert (await client.get("/api/summary?top=x")).status == 400
         assert (await client.get("/api/summary?top=999")).status == 200  # clamped to TOP_N
