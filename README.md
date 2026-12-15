@@ -28,6 +28,8 @@ docker exec -it blocktop blocktop
 
 Rootless Podman: use [`blocktop.container`](blocktop.container) (install steps are in its header).
 
+Optional browser UI (no login, so LAN or proxy only): set `WEB_ENABLED=true` and `WEB_BIND=*:8080`, then publish the port. See [Web UI](docs/CONFIG.md#web-ui-on-your-lan).
+
 ## Docs
 
 - [Configuration (all ENV variables)](docs/CONFIG.md)
