@@ -20,6 +20,7 @@ from blocktop.parse import Event
 
 SCHEMA_VERSION = 1
 LIVE_KEEP_SECONDS = 24 * 3600
+DAY = 86400
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS hits(
@@ -33,6 +34,14 @@ CREATE TABLE IF NOT EXISTS hits(
     source  TEXT    NOT NULL,
     n       INTEGER NOT NULL,
     PRIMARY KEY(bucket, domain, zone, qtype, client, list, action, source)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS hits_domain ON hits(domain);
+-- Daily rollup (UTC days) so 7d/30d top-N stays fast at real volumes.
+CREATE TABLE IF NOT EXISTS hits_daily(
+    day     INTEGER NOT NULL,
+    domain  TEXT    NOT NULL,
+    n       INTEGER NOT NULL,
+    PRIMARY KEY(day, domain)
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS live_events(
     ts      INTEGER NOT NULL,
@@ -220,11 +229,13 @@ def commit_chunk(
     crash at any point either applies the whole chunk or none of it.
     """
     agg: Counter[tuple[int, str, str, str, str, str, str, str]] = Counter()
+    daily: Counter[tuple[int, str]] = Counter()
     live: list[tuple[int, str, str, str, str, str, str]] = []
     live_floor = now - LIVE_KEEP_SECONDS
     for ev in events:
         lst = attributor.attribute(ev)
         agg[(ev.bucket, ev.domain, ev.zone, ev.qtype, ev.client, lst, ev.action, source)] += 1
+        daily[(ev.ts - ev.ts % DAY, ev.domain)] += 1
         if ev.ts >= live_floor:
             live.append((ev.ts, ev.domain, ev.zone, ev.qtype, ev.client, lst, source))
     with transaction(conn):
@@ -233,6 +244,11 @@ def commit_chunk(
             " VALUES(?,?,?,?,?,?,?,?,?)"
             " ON CONFLICT DO UPDATE SET n = n + excluded.n",
             [(*k, n) for k, n in agg.items()],
+        )
+        conn.executemany(
+            "INSERT INTO hits_daily(day, domain, n) VALUES(?,?,?)"
+            " ON CONFLICT DO UPDATE SET n = n + excluded.n",
+            [(*k, n) for k, n in daily.items()],
         )
         conn.executemany(
             "INSERT INTO live_events(ts, domain, zone, qtype, client, list, source)"
@@ -311,6 +327,24 @@ def claim_pull_requests(conn: sqlite3.Connection, now: int) -> str | None:
 # --------------------------------------------------------------- queries
 
 
+def _domain_counts(conn: sqlite3.Connection, since: int, like: str) -> sqlite3.Cursor:
+    """Exact per-domain counts since ``since``.
+
+    Minute buckets cover ``[since, next UTC midnight)``; the daily rollup covers
+    the rest. Long windows therefore scan ~1440x fewer rows; short windows stay
+    entirely (or almost entirely) on minute buckets.
+    """
+    split = since + (-since) % DAY
+    return conn.execute(
+        "SELECT domain, SUM(n) FROM ("
+        " SELECT domain, n FROM hits WHERE bucket >= ? AND bucket < ? AND domain LIKE ?"
+        " UNION ALL"
+        " SELECT domain, n FROM hits_daily WHERE day >= ? AND domain LIKE ?"
+        ") GROUP BY domain",
+        (since, split, like, split, like),
+    )
+
+
 def top(
     conn: sqlite3.Connection,
     since: int,
@@ -321,32 +355,19 @@ def top(
 ) -> list[tuple[str, int]]:
     """Top ``limit`` keys by blocked count since ``since`` (epoch seconds).
 
-    ``view`` is ``domain`` or ``tld`` (last DNS label, aggregated in Python).
+    ``view`` is ``domain`` or ``tld`` (last DNS label).
     """
     like = f"%{substring.lower()}%" if substring else "%"
-    if view == "domain":
-        return [
-            (str(d), int(n))
-            for d, n in conn.execute(
-                "SELECT domain, SUM(n) FROM hits WHERE bucket >= ? AND domain LIKE ?"
-                " GROUP BY domain ORDER BY 2 DESC LIMIT ?",
-                (since, like, limit),
-            )
-        ]
-    rows = conn.execute(
-        "SELECT domain, SUM(n) FROM hits WHERE bucket >= ? AND domain LIKE ? GROUP BY domain",
-        (since, like),
-    ).fetchall()
-    tlds: Counter[str] = Counter()
-    for domain, n in rows:
-        tlds[str(domain).rsplit(".", 1)[-1]] += int(n)
-    return tlds.most_common(limit)
+    counts: Counter[str] = Counter()
+    for domain, n in _domain_counts(conn, since, like):
+        key = str(domain) if view == "domain" else str(domain).rsplit(".", 1)[-1]
+        counts[key] += int(n)
+    return counts.most_common(limit)
 
 
 def total(conn: sqlite3.Connection, since: int) -> int:
     """Total counted blocks since ``since``."""
-    row = conn.execute("SELECT COALESCE(SUM(n), 0) FROM hits WHERE bucket >= ?", (since,))
-    return int(row.fetchone()[0])
+    return sum(int(n) for _, n in _domain_counts(conn, since, "%"))
 
 
 def oldest_bucket(conn: sqlite3.Connection) -> int | None:
@@ -426,6 +447,7 @@ def prune(conn: sqlite3.Connection, cutoff: int, now: int) -> dict[str, int]:
     with transaction(conn):
         for name, sql, arg in (
             ("hits", "DELETE FROM hits WHERE bucket < ?", cutoff),
+            ("hits_daily", "DELETE FROM hits_daily WHERE day < ?", cutoff - cutoff % DAY),
             ("live_events", "DELETE FROM live_events WHERE ts < ?", live_cutoff),
             ("pulls", "DELETE FROM pulls WHERE started < ?", cutoff),
             ("pull_requests", "DELETE FROM pull_requests WHERE requested < ?", now - 86400),

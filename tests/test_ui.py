@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import re
+import time
+
 from blocktop import store
 from blocktop.ui.app import BlocktopApp, LiveScreen
 from blocktop.ui.data import bar, collapse, truncate
@@ -32,14 +35,12 @@ def test_bar_and_truncate() -> None:
 
 async def test_dashboard_smoke(make_env) -> None:  # type: ignore[no-untyped-def]
     env = make_env(DAYS_KEEP_DATA="20")
-    env.append(SAMPLE.read_text())
+    now = int(time.time())
+    # Real sample lines, re-stamped to "now" so they fall inside the 1h window.
+    env.append(re.sub(r"^\[1797353\d{3}\]", f"[{now - 30}]", SAMPLE.read_text(), flags=re.M))
+    env.clock.now = now
     conn = env.conn()
-    env.clock.now = __import__("time").time()  # windows are relative to wall clock in the UI
-    # Shift sample timestamps to "now" so they fall inside the 1h window.
-    p = env.puller(conn)
-    p.pull()
-    conn.execute("UPDATE hits SET bucket = bucket + ?", (int(env.clock.now) - 1797353713,))
-    conn.execute("UPDATE live_events SET ts = ts + ?", (int(env.clock.now) - 1797353713,))
+    env.puller(conn).pull()
 
     app = BlocktopApp(env.cfg)
     async with app.run_test(size=(160, 40)) as pilot:

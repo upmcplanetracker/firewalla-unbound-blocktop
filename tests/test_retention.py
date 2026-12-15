@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import random
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -85,3 +86,26 @@ def test_live_events_capped_at_24h(make_env) -> None:  # type: ignore[no-untyped
     env.puller(conn).pull()
     rows = store.live(conn, 0)
     assert [r[1] for r in rows] == ["recent.example"]
+
+
+def test_rollup_matches_minute_buckets(make_env) -> None:  # type: ignore[no-untyped-def]
+    """Daily-rollup top-N/total equal a brute-force scan of minute buckets."""
+    rnd = random.Random(1)
+    env = make_env(DEDUP_SECONDS="0", DAYS_KEEP_DATA="30")
+    env.append(
+        "".join(
+            block_line(T0 - rnd.randrange(29 * DAY), f"d{rnd.randrange(40)}.example", port=i)
+            for i in range(5000)
+        )
+    )
+    conn = env.conn()
+    env.puller(conn).pull()
+    for raw in (T0 - 3600, T0 - DAY, T0 - 7 * DAY - 1234, T0 - 29 * DAY + 77, 0):
+        since = raw - raw % 60  # windows are compared at minute granularity
+        brute = dict(
+            conn.execute(
+                "SELECT domain, SUM(n) FROM hits WHERE bucket >= ? GROUP BY domain", (since,)
+            ).fetchall()
+        )
+        assert dict(store.top(conn, since, 1000)) == brute
+        assert store.total(conn, since) == sum(brute.values())

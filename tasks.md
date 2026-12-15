@@ -18,7 +18,7 @@ Tracks plan.md §12. Branch: `feat/v1`. Never push to `main`.
 - [x] Dockerfile, compose.yaml, blocktop.container, .env.example
 - [x] `.github/dependabot.yml`, CI (ruff, mypy, pytest, Trivy, smoke test, multi-arch GHCR), CodeQL
 - [x] Docs: README, SECURITY.md, CONFIG.md, FIREWALLA.md, ARCHITECTURE.md, screenshot
-- [x] Verification: 44 tests green; CI reproduced in clean venv from lock
+- [x] Verification: 45 tests green (daily rollup keeps 30d top-N < 100 ms); CI reproduced in clean venv from lock
 - [ ] Image build + container smoke test: runs in CI (no Docker daemon in build env)
 - [ ] Pin base image digest (Dependabot docker)
 - [ ] First live run on pihole1 against the Firewalla
