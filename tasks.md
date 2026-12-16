@@ -32,3 +32,8 @@ Done: v1 (§12/§14), v1.1 (§15), v1.2 (§16). Current: plan.md §18. Branch: `
 ## §23 live follow
 - [x] follow on open, no stacked screens, test, docs
 - [ ] PR → `main`
+
+## §24 release gate
+- [x] `APT_REFRESH` cache bust, Trivy v0.77.0
+- [ ] PR → `main`
+- [ ] tag release; Trivy gate passes

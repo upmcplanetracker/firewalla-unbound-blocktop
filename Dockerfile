@@ -28,7 +28,10 @@ LABEL org.opencontainers.image.title="blocktop" \
 
 # openssh-client only; /data pre-owned by 1000:1000 so no root step at runtime.
 # ssh refuses to run without a passwd entry for the current UID, so create one.
-RUN apt-get update \
+# APT_REFRESH: CI passes a per-run value so a cached layer can't ship stale Debian packages.
+ARG APT_REFRESH=none
+RUN echo "apt refresh: ${APT_REFRESH}" \
+ && apt-get update \
  && apt-get upgrade -y --no-install-recommends \
  && apt-get install -y --no-install-recommends openssh-client \
  && rm -rf /var/lib/apt/lists/* \

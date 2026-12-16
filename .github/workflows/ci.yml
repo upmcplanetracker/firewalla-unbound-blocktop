@@ -62,6 +62,7 @@ jobs:
           platforms: linux/amd64
           load: true
           build-args: |
+            APT_REFRESH=${{ github.run_id }}-${{ github.run_attempt }}
             BUILD_REF=${{ github.ref_name }}
             BUILD_SHA=${{ github.sha }}
           tags: blocktop:scan
@@ -81,6 +82,7 @@ jobs:
       - name: Trivy scan (release gate, fixable HIGH and CRITICAL)
         uses: aquasecurity/trivy-action@v0.36.0  # post-CVE-2026-33634 release; pin to SHA
         with:
+          version: v0.77.0
           image-ref: blocktop:scan
           severity: CRITICAL,HIGH
           ignore-unfixed: true
@@ -99,6 +101,7 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: true
           build-args: |
+            APT_REFRESH=${{ github.run_id }}-${{ github.run_attempt }}
             BUILD_REF=${{ github.ref_name }}
             BUILD_SHA=${{ github.sha }}
           provenance: true
