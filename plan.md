@@ -269,3 +269,8 @@ Branch `feat/list-attribution`. Compatible with firewalla-huge-blocklists `updat
 - UI: `6 Lists` (per-window blocks + share, Overlap 24h, zones, file time; DEDUPE note), drill-down lists, `t` tags (flat view), Health lines; API `windows[].lists`; export.
 - Benchmark (1.2M zones): parse 2 s, insert 5 s, owner rebuild 0.7 s, ~90 MB DB (no `list_zones(file)` index: delete-by-file scan is 0.2 s).
 - Docs: README section, docs/BLOCKLISTS.md (how the two repos work together), CONFIG/FIREWALLA/ARCHITECTURE/SECURITY.
+
+## 19. Wrap long names
+Branch `fix/wrap-long-domains`. Left truncation (`…name`) hid the start of long names with no way to read it in a narrow column.
+- `ui/data.wrap()` replaces `truncate()`; rows get an explicit `height`. Applies to Domains (site, subdomain, flat), TLDs and New.
+- Always on, no setting. Cost: fewer rows visible when names wrap.
