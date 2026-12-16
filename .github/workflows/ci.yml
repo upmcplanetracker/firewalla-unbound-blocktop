@@ -40,10 +40,20 @@ jobs:
     permissions:
       contents: read
       packages: write
+    env:
+      # Optional: pulls (BuildKit, QEMU, python base) count against this account instead of
+      # the runner's shared IP, which Docker Hub rate-limits. Skipped when the secret is unset.
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - name: Log in to Docker Hub (pulls only)
+        if: env.DOCKERHUB_USERNAME != ''
+        uses: docker/login-action@v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
       - uses: docker/setup-qemu-action@v4
       - uses: docker/setup-buildx-action@v4
       - id: meta

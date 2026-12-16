@@ -70,3 +70,8 @@ Done: v1 (§12/§14), v1.1 (§15), v1.2 (§16). Current: plan.md §18. Branch: `
 ## §29 Esc on drill-downs
 - [x] stop `RowSelected` bubbling (double drill-down), footer `esc Exit`, test, CONFIG.md
 - [ ] PR → `main`
+
+## §30 Docker Hub login (CI)
+- [x] optional `docker/login-action` before QEMU/Buildx, actionlint
+- [ ] secrets `DOCKERHUB_USERNAME`, `DOCKERHUB_TOKEN` (Eric)
+- [ ] PR → `main`

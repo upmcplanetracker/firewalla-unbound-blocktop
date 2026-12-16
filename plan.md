@@ -383,3 +383,6 @@ Branch `feat/firewalla-names`. Verified on the Gold Plus (2026-12-16): Redis `ho
 
 ## 29. Esc on drill-downs
 Branch `fix/drill-esc-footer`. Enter on a domain in the client screen opened **two** drill-downs: the `RowSelected` event bubbled from the client screen to the app, whose handler opened a second one. The client screen now stops the event, and the app only handles tables on its own screen. Drill-down, client and help screens get a footer showing `esc Exit`.
+
+## 30. Docker Hub login for release builds
+Branch `ci/dockerhub-login`. Release builds failed twice with `429` from `auth.docker.io` while pulling `moby/buildkit` (anonymous pulls are limited per runner IP, shared with other repos). The image job logs in to Docker Hub first when the `DOCKERHUB_USERNAME` / `DOCKERHUB_TOKEN` secrets exist (read-only token); without them it behaves as before.
