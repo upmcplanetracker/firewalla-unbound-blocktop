@@ -378,3 +378,45 @@ def test_read_acl_refuses_a_rotated_inode(make_env, tmp_path: Path) -> None:  # 
             remote.read_acl("", cur.inode + 1, 0, cur.size, fh)
     assert exc.value.kind == "moved"
     assert (tmp_path / "out").read_bytes() == env.acl.read_bytes()
+
+
+async def test_drilldowns_stack_once_and_show_exit(make_env) -> None:  # type: ignore[no-untyped-def]
+    from textual.widgets import Footer  # noqa: PLC0415
+
+    from blocktop.ui.app import DrillScreen, HelpScreen  # noqa: PLC0415
+
+    env = make_env(CLIENTS="on")
+    _seed(env)
+    app = BlocktopApp(env.cfg)
+
+    def exit_shown() -> bool:
+        return bool(app.screen.query(Footer)) and any(
+            b.binding.description == "Exit" and b.binding.key.startswith("escape")
+            for b in app.active_bindings.values()
+        )
+
+    async with app.run_test(size=(160, 40)) as pilot:
+        await pilot.pause()
+        await pilot.press("2")
+        await pilot.pause()
+        app.push_screen(ClientScreen(app.reader, MAC1))
+        await pilot.pause()
+        assert exit_shown()
+        app.screen.query_one("#client-domains", DataTable).focus()
+        await pilot.press("enter")  # domain → drill-down: exactly one screen on top
+        await pilot.pause()
+        assert [type(s).__name__ for s in app.screen_stack] == [
+            "Screen",
+            "ClientScreen",
+            "DrillScreen",
+        ]
+        assert isinstance(app.screen, DrillScreen) and exit_shown()
+        await pilot.press("escape")
+        await pilot.pause()
+        assert isinstance(app.screen, ClientScreen)
+        await pilot.press("escape")
+        await pilot.pause()
+        assert len(app.screen_stack) == 1
+        await pilot.press("question_mark")
+        await pilot.pause()
+        assert isinstance(app.screen, HelpScreen) and exit_shown()

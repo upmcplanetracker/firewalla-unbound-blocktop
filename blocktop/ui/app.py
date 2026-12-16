@@ -243,7 +243,7 @@ def header_text(reader: Reader) -> Text:
 class HelpScreen(ModalScreen[None]):
     """Key reference."""
 
-    BINDINGS: ClassVar[list[BindingType]] = [Binding("escape,q,question_mark", "dismiss", "Close")]
+    BINDINGS: ClassVar[list[BindingType]] = [Binding("escape,q,question_mark", "dismiss", "Exit")]
     TEXT = """[b]blocktop keys[/b]
 
   1 2 3 4 5 6  Domains · Clients · TLDs · Health · New · Lists
@@ -290,12 +290,13 @@ class HelpScreen(ModalScreen[None]):
         """Help body."""
         with VerticalScroll(id="help-body"):  # scrolls on short terminals
             yield Static(self.TEXT)
+        yield Footer()
 
 
 class ClientScreen(ModalScreen[None]):
     """One client: name, MAC, addresses, network, totals and its top blocked domains."""
 
-    BINDINGS: ClassVar[list[BindingType]] = [Binding("escape,q", "dismiss", "Close")]
+    BINDINGS: ClassVar[list[BindingType]] = [Binding("escape,q", "dismiss", "Exit")]
 
     def __init__(self, reader: Reader, client: str) -> None:
         super().__init__()
@@ -326,9 +327,13 @@ class ClientScreen(ModalScreen[None]):
             ):
                 table.add_row(rank, domain, f"{n:,}", key=f"d:{domain}")
             yield table
+        yield Footer()  # "esc Exit" on every drill-down screen
 
     @on(DataTable.RowSelected, "#client-domains")
     def _bt_domain(self, event: DataTable.RowSelected) -> None:
+        # Stop here: unhandled, the event bubbles to the app, which opened a second
+        # drill-down on top (Esc had to be pressed twice).
+        event.stop()
         kind, _, name = (event.row_key.value or "").partition(":")
         if kind == "d" and name:
             self.app.push_screen(DrillScreen(self.reader, name))
@@ -338,7 +343,7 @@ class DrillScreen(ModalScreen[None]):
     """Per-domain details."""
 
     BINDINGS: ClassVar[list[BindingType]] = [
-        Binding("escape,q", "dismiss", "Close"),
+        Binding("escape,q", "dismiss", "Exit"),
         Binding("a", "copy_allow", "Copy allow commands"),
         Binding("o", "lookup_domain", "Look up"),
     ]
@@ -349,38 +354,41 @@ class DrillScreen(ModalScreen[None]):
         self.allow = allow_commands(reader.cfg, domain)
 
     def compose(self) -> ComposeResult:
-        """Drill-down body."""
-        cfg, d = self.reader.cfg, self.reader.drill(self.domain)
+        """Drill-down body, with "esc Exit" in the footer."""
         with Vertical(id="drill"):
-            yield Static(Text(self.domain, style="bold"))
-            if d is None:
-                yield Static("no data")
-                return
-            totals = "   ".join(
-                f"{w.title}: {self.reader.domain_total(self.domain, w.since):,}"
-                for w in self.reader.windows()
-            )
-            yield Static(totals)
-            yield Static("Last 24h, hourly:")
-            yield Sparkline(d.hourly, id="drill-spark")
-            yield Static(
-                f"first seen {fmt_local(d.first_seen, cfg.tz)} · "
-                f"last seen {fmt_local(d.last_seen, cfg.tz)}"
-            )
-            yield Static(
-                "Matched blocklist zone(s): " + ", ".join(f"{z} ({n})" for z, n in d.zones[:8])
-            )
-            if cfg.lists_enabled:
-                yield Static(self._bt_lists_text([z for z, _n in d.zones[:4]]), id="drill-lists")
-            yield Static("Query types: " + ", ".join(f"{q} {n}" for q, n in d.qtypes[:8]))
-            if cfg.clients_enabled:
-                found = self.reader.domain_clients(self.domain)
-                yield Static(
-                    client_links(cfg, found, self.reader.client_names()), id="drill-clients"
-                )
-            if cfg.lookup_url:
-                yield Static(lookup_links(cfg.lookup_url, self.domain), id="drill-lookup")
-            yield Static(self._bt_allow_text(), id="drill-allow")
+            yield from self._bt_body()
+        yield Footer()
+
+    def _bt_body(self) -> ComposeResult:
+        """Domain details: totals, hourly sparkline, zones, lists, clients, lookup, allow."""
+        cfg, d = self.reader.cfg, self.reader.drill(self.domain)
+        yield Static(Text(self.domain, style="bold"))
+        if d is None:
+            yield Static("no data")
+            return
+        totals = "   ".join(
+            f"{w.title}: {self.reader.domain_total(self.domain, w.since):,}"
+            for w in self.reader.windows()
+        )
+        yield Static(totals)
+        yield Static("Last 24h, hourly:")
+        yield Sparkline(d.hourly, id="drill-spark")
+        yield Static(
+            f"first seen {fmt_local(d.first_seen, cfg.tz)} · "
+            f"last seen {fmt_local(d.last_seen, cfg.tz)}"
+        )
+        yield Static(
+            "Matched blocklist zone(s): " + ", ".join(f"{z} ({n})" for z, n in d.zones[:8])
+        )
+        if cfg.lists_enabled:
+            yield Static(self._bt_lists_text([z for z, _n in d.zones[:4]]), id="drill-lists")
+        yield Static("Query types: " + ", ".join(f"{q} {n}" for q, n in d.qtypes[:8]))
+        if cfg.clients_enabled:
+            found = self.reader.domain_clients(self.domain)
+            yield Static(client_links(cfg, found, self.reader.client_names()), id="drill-clients")
+        if cfg.lookup_url:
+            yield Static(lookup_links(cfg.lookup_url, self.domain), id="drill-lookup")
+        yield Static(self._bt_allow_text(), id="drill-allow")
 
     def _bt_lists_text(self, zones: list[str]) -> Text:
         """Which blocklist(s) hold each matched zone; the one Unbound uses is marked."""
@@ -1193,6 +1201,8 @@ class BlocktopApp(App[None]):
 
     @on(DataTable.RowSelected)
     def _bt_drill(self, event: DataTable.RowSelected) -> None:
+        if event.data_table.screen is not self.screen_stack[0]:
+            return  # a table on a drill-down screen: that screen handles it
         if self.view not in {"domains", "new", "clients"} or event.data_table.id in {"pulls"}:
             return
         key = event.row_key.value or ""
