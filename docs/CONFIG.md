@@ -104,7 +104,7 @@ Conditions: `stale`, `breaker` (circuit breaker open), `rotation` (checksum mism
 
 | Variable | Default | Notes |
 |---|---|---|
-| `TZ` | `UTC` | Time zone for display. Storage is always UTC |
+| `TZ` | `UTC` | Time zone for display and log timestamps. Storage is always UTC |
 | `TOP_N` | `20` | |
 | `LOOKUP_URL` | `https://www.talosintelligence.com/reputation_center/lookup?search={domain}` | Reputation lookup for `o` and the drill-down links. Any `http(s)` URL with `{domain}`, e.g. `https://www.virustotal.com/gui/domain/{domain}`; `off` disables |
 | `NEW_WINDOW_HOURS` | `24` | New view: domains first blocked within this many hours (1–168) |
