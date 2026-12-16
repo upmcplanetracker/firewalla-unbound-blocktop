@@ -127,6 +127,8 @@ class Config:
     lookup_url: str
     # Clients (dnsmasq ACL log)
     clients_enabled: bool = False
+    # Device names from Firewalla's own device list (Redis), read-only, refreshed every ACL poll
+    client_names_firewalla: bool = True
     client_pull_minutes: int = 10
     acl_log: str = DEFAULT_ACL_LOG
     # MAC (lower case, ":"-separated) -> display name
@@ -449,6 +451,7 @@ def load(env: Mapping[str, str] | None = None, *, require_ssh: bool = True) -> C
         api_enabled=e.bool_("API_ENABLED", True),
         lookup_url=_lookup(e),
         clients_enabled=e.bool_("CLIENTS", False),
+        client_names_firewalla=e.bool_("CLIENT_NAMES_FIREWALLA", True),
         # Firewalla rotates the ACL log about every 10 min and keeps ~50 min: poll well inside it.
         client_pull_minutes=e.int_("CLIENT_PULL_MINUTES", 10, 1, 20),
         acl_log=e.str_("ACL_LOG", DEFAULT_ACL_LOG, _SAFE_REMOTE_PATH),

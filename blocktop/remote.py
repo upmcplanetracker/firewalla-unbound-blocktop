@@ -23,6 +23,12 @@ from blocktop.allow import MAX_ALLOW_BYTES
 from blocktop.config import Config
 
 ROTATED_SUFFIX_RE = re.compile(r"^\.[0-9]{10}$")
+# Firewalla's device hashes: host:mac:<upper-case MAC>; fields tried for a display name, in
+# order. bname/bonjourName/detect are deliberately not used: they come from Bonjour and can
+# be wrong (a host sharing a printer shows up as "Generic PCL Laser Printer").
+FW_MAC_RE = re.compile(r"[0-9A-F]{2}(:[0-9A-F]{2}){5}")
+FW_NAME_FIELDS = ("name", "userLocalDomain", "localDomain", "dhcpName", "dnsmasq.dhcp.leaseName")
+FW_SUFFIX_KEY = "local:domain:suffix"
 # Blocklist file names returned by `find` are only used if they look like this.
 LIST_FILE_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$")
 
@@ -317,6 +323,32 @@ class Remote:
             if exc.kind == "command" and str(exc).startswith("command: exit 3:"):
                 raise RemoteError("moved", "ACL log rotated during the read") from exc
             raise
+
+    # ------------------------------------- Firewalla device names (Redis, read-only)
+
+    def firewalla_names(self, macs: list[str]) -> tuple[str, dict[str, list[str]]]:
+        """``(lan_suffix, {MAC: [name, userLocalDomain, localDomain, dhcpName, leaseName]})``.
+
+        One ``redis-cli`` per call, commands on stdin (``HMGET`` / ``GET`` only, read-only).
+        MACs must be ``AA:BB:…`` (checked; anything else is refused before the call). Empty
+        strings where Firewalla has no value. Raises ``RemoteError("names")`` if the reply
+        does not line up (e.g. a value with a newline in it).
+        """
+        for mac in macs:
+            if not FW_MAC_RE.fullmatch(mac):
+                raise RemoteError("refused", "unexpected MAC format")
+        cmds = [f"HMGET host:mac:{mac} {' '.join(FW_NAME_FIELDS)}" for mac in macs]
+        cmds.append(f"GET {FW_SUFFIX_KEY}")
+        script = " ".join(shlex.quote(c) for c in cmds)
+        out = self._run(f"printf '%s\\n' {script} | redis-cli --raw")
+        lines = out.decode("utf-8", "replace").split("\n")
+        if lines and lines[-1] == "":
+            lines.pop()
+        width = len(FW_NAME_FIELDS)
+        if len(lines) != width * len(macs) + 1:
+            raise RemoteError("names", f"redis-cli returned {len(lines)} lines")
+        found = {mac: lines[i * width : (i + 1) * width] for i, mac in enumerate(macs)}
+        return lines[-1], found
 
     def delete_rotated(self, name: str) -> None:
         """Delete a blocktop-rotated file. Refuses anything else."""

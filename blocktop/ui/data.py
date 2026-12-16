@@ -156,6 +156,8 @@ class Status:
     acl_last: int | None = None  # last successful client-log poll
     acl_gaps: int = 0
     acl_last_gap: int | None = None
+    names: str | None = None  # last Firewalla device-name lookup outcome
+    names_checked: int | None = None
 
 
 class Reader:
@@ -217,6 +219,8 @@ class Reader:
             acl_last=num("acl_last"),
             acl_gaps=num("acl_gaps") or 0,
             acl_last_gap=num("acl_last_gap"),
+            names=meta.get("names_status"),
+            names_checked=num("names_checked"),
         )
 
     def windows(self) -> list[Window]:
@@ -350,6 +354,14 @@ class Reader:
             return store.domain_clients(conn, domain, 8) if conn else []
         except sqlite3.OperationalError:  # DB not migrated yet (daemon starting)
             return []
+
+    def client_names(self) -> dict[str, store.ClientNames]:
+        """Firewalla names per MAC (refreshed by the daemon on every ACL poll)."""
+        conn = self.conn()
+        try:
+            return store.client_names(conn) if conn else {}
+        except sqlite3.OperationalError:  # DB not migrated yet (daemon starting)
+            return {}
 
     def client_addresses(self) -> dict[str, tuple[str, str]]:
         """Newest ``(ip4, ip6)`` per MAC."""

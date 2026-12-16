@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import csv
 import json
+import re
 from collections import Counter
 from datetime import datetime
 from typing import ClassVar, cast
@@ -60,6 +61,8 @@ PCT_MIN_COVERAGE = 0.9  # show a window's block % only if stats cover this much 
 
 
 MAX_ALLOW_SHOWN = 12
+LIVE_CLIENT_WIDTH = 24  # client names wrap onto more lines in the Live table
+SAFE_CLIENT = re.compile(r"[0-9A-Fa-f:.]{2,45}")  # MAC or IP: safe inside a click action
 GITHUB_URL = "https://github.com/upmcplanetracker"
 GITHUB_LABEL = "upmcplanetracker github"
 
@@ -81,6 +84,25 @@ def lookup_links(template: str, domain: str) -> Content:
         parts.append(" · " if i else "")
         parts.append(f"[@click=app.lookup({name!r})][u]{name}[/u][/]")
     return Content.from_markup("".join(parts))
+
+
+def client_links(cfg: Config, found: list[tuple[str, int]], names: clients.Names) -> Content:
+    """``Clients:`` line for the domain drill-down; device names open the client screen.
+
+    Names are passed as markup *variables* (escaped); only validated MACs/IPs go into the
+    click action itself.
+    """
+    if not found:
+        return Content("Clients: none")
+    parts, variables = ["Clients (click for IP / MAC): "], {}
+    for i, (client, n) in enumerate(found):
+        variables[f"n{i}"] = clients.label(cfg, client, names)
+        sep = ", " if i else ""
+        if clients.is_device(client) and SAFE_CLIENT.fullmatch(client):
+            parts.append(f"{sep}[@click=app.client('{client}')][u]$n{i}[/u][/] ({n})")
+        else:
+            parts.append(f"{sep}$n{i} ({n})")
+    return Content.from_markup("".join(parts), **variables)
 
 
 def legend_text() -> Text:
@@ -165,6 +187,11 @@ def client_lines(reader: Reader, st: Status, now: int) -> list[str]:
         lines.append(
             f"  last 24h: {100.0 * (total - several - unknown) / total:.1f}% of blocks matched "
             f"to one device, {several:,} to several, {unknown:,} unknown"
+        )
+    if cfg.client_names_firewalla:
+        lines.append(
+            f"  Firewalla device names: {st.names or 'not read yet'} "
+            f"(read {ago(st.names_checked, now)}, with every client-log read)"
         )
     if st.acl_gaps:
         lines.append(
@@ -277,9 +304,14 @@ class ClientScreen(ModalScreen[None]):
     def compose(self) -> ComposeResult:
         """Client body: details, per-window totals, top domains (24h, else the first window)."""
         cfg, wins = self.reader.cfg, self.reader.windows()
-        addrs = self.reader.client_addresses()
+        addrs, names = self.reader.client_addresses(), self.reader.client_names()
         with Vertical(id="drill"):
-            yield Static(Text(" · ".join(clients.details(cfg, self.client, addrs)), style="bold"))
+            yield Static(Text(clients.label(cfg, self.client, names), style="bold"))
+            details = Text()
+            for field, value in clients.detail_rows(cfg, self.client, addrs, names):
+                details.append(f"{field}: ", style="dim")
+                details.append(f"{value}\n")
+            yield Static(details, id="client-details")
             yield Static(
                 "   ".join(
                     f"{w.title}: {self.reader.client_total(self.client, w.since):,}" for w in wins
@@ -344,11 +376,7 @@ class DrillScreen(ModalScreen[None]):
             if cfg.clients_enabled:
                 found = self.reader.domain_clients(self.domain)
                 yield Static(
-                    Text(
-                        "Clients: "
-                        + (", ".join(f"{clients.label(cfg, c)} ({n})" for c, n in found) or "none")
-                    ),
-                    id="drill-clients",
+                    client_links(cfg, found, self.reader.client_names()), id="drill-clients"
                 )
             if cfg.lookup_url:
                 yield Static(lookup_links(cfg.lookup_url, self.domain), id="drill-lookup")
@@ -472,14 +500,20 @@ class LiveScreen(Screen[None]):
 
         table = self.query_one("#live-table", DataTable)
         table.clear()
+        names = self.reader.client_names() if cfg.clients_enabled else {}
         for ts, domain, zone, qtype, n, client in collapse(rows):
             table.add_row(
                 fmt_local(ts, cfg.tz, "%H:%M:%S"),
                 domain,
                 qtype,
                 zone,
-                *([Text(clients.label(cfg, client))] if cfg.clients_enabled else []),
+                *(
+                    [Text(wrap(clients.label(cfg, client, names), LIVE_CLIENT_WIDTH))]
+                    if cfg.clients_enabled
+                    else []
+                ),
                 f"×{n}" if n > 1 else "",
+                height=None,
             )
 
     def action_back(self) -> None:
@@ -828,10 +862,11 @@ class BlocktopApp(App[None]):
         """Clients view rows: device name (or MAC), network tag, count. Key ``c:<client>``."""
         rows = self.reader.top_clients(since, self.filter)
         peak = rows[0][1] if rows else 0
+        names = self.reader.client_names()
         out: list[tuple[str, int]] = []
         for rank, (client, n) in enumerate(rows, 1):
-            name = clients.label(self.cfg, client)
-            special = name != self.cfg.client_names.get(client, client)
+            name = clients.label(self.cfg, client, names)
+            special = not clients.is_device(client)
             cell = Text(wrap(name, name_width), style="dim" if special else "")
             net = clients.network_of(self.cfg, *addrs.get(client, ("", "")))
             if net:
@@ -1179,6 +1214,11 @@ class BlocktopApp(App[None]):
         self._bt_all_open = not self._bt_all_open
         self._bt_flipped.clear()
         self.refresh_data()
+
+    def action_client(self, client: str) -> None:
+        """Open the client screen (clickable client names in the domain drill-down)."""
+        if clients.is_device(client):
+            self.push_screen(ClientScreen(self.reader, client))
 
     def action_lookup(self, domain: str) -> None:
         """Open ``LOOKUP_URL`` for ``domain``: new browser tab in the web UI; in a terminal the
