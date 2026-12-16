@@ -23,6 +23,7 @@ from textual.screen import ModalScreen, Screen
 from textual.timer import Timer
 from textual.widgets import ContentSwitcher, DataTable, Footer, Input, Sparkline, Static
 
+from blocktop import clients
 from blocktop.allow import allow_commands
 from blocktop.config import Config
 from blocktop.lookup import lookup_chain, lookup_url
@@ -31,6 +32,7 @@ from blocktop.ui.data import (
     STATUS_STYLE,
     Cooldown,
     Reader,
+    Status,
     ago,
     bar,
     collapse,
@@ -151,6 +153,27 @@ def allow_lines(names: list[str], status: str | None, path: str) -> list[str]:
     ]
 
 
+def client_lines(reader: Reader, st: Status, now: int) -> list[str]:
+    """Health-view lines for the dnsmasq ACL log (``CLIENTS=on``)."""
+    cfg = reader.cfg
+    lines = [
+        f"Client log: {st.acl or 'not read yet'} (read {ago(st.acl_last, now)}, "
+        f"every {cfg.client_pull_minutes} min and before every pull)   {cfg.acl_log}"
+    ]
+    total, several, unknown = reader.client_coverage(now - 86400)
+    if total:
+        lines.append(
+            f"  last 24h: {100.0 * (total - several - unknown) / total:.1f}% of blocks matched "
+            f"to one device, {several:,} to several, {unknown:,} unknown"
+        )
+    if st.acl_gaps:
+        lines.append(
+            f"  gaps: {st.acl_gaps} (last {fmt_local(st.acl_last_gap, cfg.tz)}): lines rotated "
+            "away before they were read; blocks then show 'unknown client'"
+        )
+    return lines
+
+
 def qstats_lines(qs: QueryStats | None, status: str | None) -> list[str]:
     """Health-view lines for Unbound query stats (``status`` = last sampling outcome)."""
     if status and status != "ok":
@@ -205,7 +228,8 @@ class HelpScreen(ModalScreen[None]):
   x          Expand / collapse every site into its subdomains (tree)
   g          Group by site / flat list of full domains
   Enter      On a site: expand or collapse it. On a domain: drill down
-             (drill-down: a copies the allow commands)
+             (drill-down: a copies the allow commands). On a client
+             (2 Clients, CLIENTS=on): its top blocked domains
   p          Pause / resume auto-refresh
   e          Export current view (CSV + JSON)
   o          Look up the highlighted site/domain (LOOKUP_URL, default Cisco
@@ -239,6 +263,43 @@ class HelpScreen(ModalScreen[None]):
         """Help body."""
         with VerticalScroll(id="help-body"):  # scrolls on short terminals
             yield Static(self.TEXT)
+
+
+class ClientScreen(ModalScreen[None]):
+    """One client: name, MAC, addresses, network, totals and its top blocked domains."""
+
+    BINDINGS: ClassVar[list[BindingType]] = [Binding("escape,q", "dismiss", "Close")]
+
+    def __init__(self, reader: Reader, client: str) -> None:
+        super().__init__()
+        self.reader, self.client = reader, client
+
+    def compose(self) -> ComposeResult:
+        """Client body: details, per-window totals, top domains (24h, else the first window)."""
+        cfg, wins = self.reader.cfg, self.reader.windows()
+        addrs = self.reader.client_addresses()
+        with Vertical(id="drill"):
+            yield Static(Text(" · ".join(clients.details(cfg, self.client, addrs)), style="bold"))
+            yield Static(
+                "   ".join(
+                    f"{w.title}: {self.reader.client_total(self.client, w.since):,}" for w in wins
+                )
+            )
+            ref = next((w for w in wins if w.key == "24h"), wins[0])
+            yield Static(f"Top blocked domains, {ref.title} (Enter: drill down):")
+            table: DataTable[object] = DataTable(id="client-domains", cursor_type="row")
+            table.add_columns("#", "Domain", "Count")
+            for rank, (domain, n) in enumerate(
+                self.reader.client_domains(self.client, ref.since), 1
+            ):
+                table.add_row(rank, domain, f"{n:,}", key=f"d:{domain}")
+            yield table
+
+    @on(DataTable.RowSelected, "#client-domains")
+    def _bt_domain(self, event: DataTable.RowSelected) -> None:
+        kind, _, name = (event.row_key.value or "").partition(":")
+        if kind == "d" and name:
+            self.app.push_screen(DrillScreen(self.reader, name))
 
 
 class DrillScreen(ModalScreen[None]):
@@ -280,6 +341,15 @@ class DrillScreen(ModalScreen[None]):
             if cfg.lists_enabled:
                 yield Static(self._bt_lists_text([z for z, _n in d.zones[:4]]), id="drill-lists")
             yield Static("Query types: " + ", ".join(f"{q} {n}" for q, n in d.qtypes[:8]))
+            if cfg.clients_enabled:
+                found = self.reader.domain_clients(self.domain)
+                yield Static(
+                    Text(
+                        "Clients: "
+                        + (", ".join(f"{clients.label(cfg, c)} ({n})" for c, n in found) or "none")
+                    ),
+                    id="drill-clients",
+                )
             if cfg.lookup_url:
                 yield Static(lookup_links(cfg.lookup_url, self.domain), id="drill-lookup")
             yield Static(self._bt_allow_text(), id="drill-allow")
@@ -363,7 +433,14 @@ class LiveScreen(Screen[None]):
     def on_mount(self) -> None:
         """Set up table and refresh timer."""
         table = self.query_one("#live-table", DataTable)
-        table.add_columns("Time", "Domain", "Type", "Zone", "×N")
+        table.add_columns(
+            "Time",
+            "Domain",
+            "Type",
+            "Zone",
+            *(["Client"] if self.reader.cfg.clients_enabled else []),
+            "×N",
+        )
         box = self.query_one("#live-filter", Input)
         box.display = False
         box.can_focus = False
@@ -395,9 +472,14 @@ class LiveScreen(Screen[None]):
 
         table = self.query_one("#live-table", DataTable)
         table.clear()
-        for ts, domain, zone, qtype, n in collapse(rows):
+        for ts, domain, zone, qtype, n, client in collapse(rows):
             table.add_row(
-                fmt_local(ts, cfg.tz, "%H:%M:%S"), domain, qtype, zone, f"×{n}" if n > 1 else ""
+                fmt_local(ts, cfg.tz, "%H:%M:%S"),
+                domain,
+                qtype,
+                zone,
+                *([Text(clients.label(cfg, client))] if cfg.clients_enabled else []),
+                f"×{n}" if n > 1 else "",
             )
 
     def action_back(self) -> None:
@@ -570,10 +652,11 @@ class BlocktopApp(App[None]):
                         yield table
             yield VerticalScroll(
                 Static(
-                    "Top clients is disabled in v1.\n\n"
-                    "Firewalla's dnsmasq forwards every query to Unbound, so Unbound only ever "
-                    "sees 127.0.0.1 as the client. Client IPs are still stored for a future "
-                    "version.",
+                    "Clients is off (CLIENTS=off).\n\n"
+                    "Unbound only sees Firewalla's dnsmasq (127.0.0.1). With CLIENTS=on, "
+                    "blocktop also reads Firewalla's dnsmasq ACL log (read-only) and shows "
+                    "which device each block came from. It then stores per-device block "
+                    "counts: see docs/CONFIG.md before turning it on.",
                     id="clients-msg",
                 ),
                 id="clients",
@@ -642,7 +725,9 @@ class BlocktopApp(App[None]):
         add_github_link(views, self._bt_width or self.size.width)
         self.query_one("#views", Static).update(views)
         self.query_one("#legend", Static).display = self.view in {"domains", "tlds"}
-        if self.view in {"domains", "tlds"}:
+        if self.view in {"domains", "tlds"} or (
+            self.view == "clients" and self.cfg.clients_enabled
+        ):
             self._bt_refresh_tops()
         elif self.view == "health":
             self._bt_refresh_health()
@@ -674,12 +759,14 @@ class BlocktopApp(App[None]):
         self._bt_rows = {}
         start = self.reader.history_start()
         trend_view = "site" if tree else ("domain" if self.view == "domains" else "tld")
+        by_client = self.view == "clients"
+        addrs = self.reader.client_addresses() if by_client else {}
         for w in wins:
             span = now - w.since
             # Arrows only when the whole previous period of equal length is in the DB.
             prev = (
                 self.reader.counts_between(w.since - span, w.since, trend_view)
-                if start is not None and start <= w.since - span
+                if start is not None and start <= w.since - span and not by_client
                 else None
             )
             col = self.query_one(f"#c-{w.key}", Vertical)
@@ -694,6 +781,8 @@ class BlocktopApp(App[None]):
             buf = _Rows()
             if tree:
                 rows = self._bt_fill_tree(buf, w.since, name_width, show_bar, prev)
+            elif by_client:
+                rows = self._bt_fill_clients(buf, w.since, name_width, show_bar, addrs)
             else:
                 kind = "domain" if self.view == "domains" else "tld"
                 rows = self.reader.top(w.since, kind, self.filter)
@@ -719,13 +808,46 @@ class BlocktopApp(App[None]):
                         # "t:" keeps TLD rows out of domain-only actions (o lookup).
                         key=f"{'d' if kind == 'domain' else 't'}:{name}",
                     )
-            buf.fill(table, "#", "Site / domain", "Count", *([""] if show_bar else []))
+            heading = "Client" if by_client else "Site / domain"
+            buf.fill(table, "#", heading, "Count", *([""] if show_bar else []))
             self._bt_rows[w.key] = rows
             if table.row_count:
                 try:
                     table.move_cursor(row=table.get_row_index(cursor_key or ""))
                 except Exception:
                     table.move_cursor(row=min(cursor, table.row_count - 1))
+
+    def _bt_fill_clients(
+        self,
+        buf: _Rows,
+        since: int,
+        name_width: int,
+        show_bar: bool,
+        addrs: dict[str, tuple[str, str]],
+    ) -> list[tuple[str, int]]:
+        """Clients view rows: device name (or MAC), network tag, count. Key ``c:<client>``."""
+        rows = self.reader.top_clients(since, self.filter)
+        peak = rows[0][1] if rows else 0
+        out: list[tuple[str, int]] = []
+        for rank, (client, n) in enumerate(rows, 1):
+            name = clients.label(self.cfg, client)
+            special = name != self.cfg.client_names.get(client, client)
+            cell = Text(wrap(name, name_width), style="dim" if special else "")
+            net = clients.network_of(self.cfg, *addrs.get(client, ("", "")))
+            if net:
+                last = cell.plain.rsplit("\n", 1)[-1]
+                sep = " · " if len(last) + len(net) + 3 <= name_width else "\n"
+                cell.append(f"{sep}{net}", style="dim cyan")
+            buf.add_row(
+                rank,
+                cell,
+                count_cell(n, None),
+                *([Text(bar(n, peak), style="red")] if show_bar else []),
+                height=cell.plain.count("\n") + 1,
+                key=f"c:{client}",
+            )
+            out.append((name, n))
+        return out
 
     @staticmethod
     def _bt_cursor_key(table: DataTable[object]) -> str | None:
@@ -812,6 +934,8 @@ class BlocktopApp(App[None]):
             lines += allow_lines(self.reader.allow_list(), st.allow, cfg.allow_file)
         if cfg.lists_enabled:
             lines += list_lines(self.reader.lists_all(), st.lists, st.lists_checked, now, cfg.tz)
+        if cfg.clients_enabled:
+            lines += client_lines(self.reader, st, now)
         if st.last_error:
             lines.append(f"Last error: {st.last_error}")
         if st.warnings:
@@ -940,7 +1064,7 @@ class BlocktopApp(App[None]):
         target = {
             "domains": "tops",
             "tlds": "tops",
-            "clients": "clients",
+            "clients": "tops" if self.cfg.clients_enabled else "clients",
             "health": "health",
             "new": "new",
             "lists": "lists",
@@ -1034,11 +1158,13 @@ class BlocktopApp(App[None]):
 
     @on(DataTable.RowSelected)
     def _bt_drill(self, event: DataTable.RowSelected) -> None:
-        if self.view not in {"domains", "new"} or event.data_table.id in {"pulls"}:
+        if self.view not in {"domains", "new", "clients"} or event.data_table.id in {"pulls"}:
             return
         key = event.row_key.value or ""
         kind, _, name = key.partition(":")
-        if kind == "s":
+        if kind == "c":
+            self.push_screen(ClientScreen(self.reader, name))
+        elif kind == "s":
             self._bt_toggle_site(name)
         elif kind == "d" and name:
             self.push_screen(DrillScreen(self.reader, name))
@@ -1103,8 +1229,13 @@ class BlocktopApp(App[None]):
         """Write the current view to CSV and JSON under the exports dir (rate-limited)."""
         if not self._bt_export_cooldown.ready():
             return
-        if self.view not in {"domains", "tlds", "new", "lists"}:
-            self.notify("export works in Domains, TLDs, New and Lists views", severity="warning")
+        allowed = {"domains", "tlds", "new", "lists"} | (
+            {"clients"} if self.cfg.clients_enabled else set()
+        )
+        if self.view not in allowed:
+            self.notify(
+                "export works in Domains, Clients, TLDs, New and Lists views", severity="warning"
+            )
             return
         out_dir = self.cfg.export_dir
         try:

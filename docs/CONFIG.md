@@ -25,7 +25,7 @@ All values are checked at startup. Bad config stops the container with exit code
 | Variable | Default | Notes |
 |---|---|---|
 | `PULL_INTERVAL_MINUTES` | `60` | Scheduled pull interval (5–1440) |
-| `HEARTBEAT_MINUTES` | `15` | How often the daemon logs the next scheduled pull and minutes left; skipped within a minute of a pull (`0` = off) |
+| `HEARTBEAT_MINUTES` | `15` | How often the daemon logs the next scheduled pull and minutes left; skipped within a minute of a pull (`0` = off). With `CLIENTS=on` the same line also says when the client log was last read, its status, and when the next read is due |
 | `PULL_TIMEOUT_SECONDS` | `300` | Hard limit for one pull and for each SSH command |
 | `PULL_MAX_RETRIES` | `3` | Retries per scheduled pull. Auth and host-key failures are never retried |
 | `PULL_BACKOFF_BASE` | `5` | Retry wait is `base × 2^attempt` plus random jitter (seconds) |
@@ -52,6 +52,32 @@ Which list blocked each domain. Built for [firewalla-huge-blocklists](https://gi
 | `LIST_DIR` | `/home/pi/.firewalla/config/unbound_local` | Folder with the list files (update_dns.sh writes here) |
 | `LIST_PATTERN` | `*.conf` | `find -name` pattern. Dot files are always skipped; files without block zones are ignored |
 | `LIST_MAX_MB` | `256` | Larger files are skipped and reported |
+
+## Clients
+
+Which device each block came from. Off by default. Unbound only sees Firewalla's dnsmasq (`127.0.0.1`). With `CLIENTS=on`, blocktop also reads Firewalla's own dnsmasq ACL log (read-only: `stat` + `dd`, nothing is changed on the Firewalla). That log has the device's MAC and IP for every query dnsmasq passes to Unbound, with the same epoch second as the Unbound block line. A block is matched to the ACL line for the same domain within ±1 second.
+
+| Variable | Default | Notes |
+|---|---|---|
+| `CLIENTS` | `off` | `on` reads the ACL log and stores per-device block counts (see Privacy below) |
+| `CLIENT_PULL_MINUTES` | `10` | 1–20. How often the ACL log is read between Unbound pulls; it is also read right before every pull. Firewalla rotates it about every 10 minutes and keeps roughly 50 minutes uncompressed, so longer is refused |
+| `ACL_LOG` | `/alog/dnsmasq-acl.log` | The ACL log on the Firewalla (`.1` next to it is read after a rotation) |
+| `CLIENT_NAMES` | (none) | `mac=name` entries, separated by commas or newlines; `#` lines are comments. MACs are case-insensitive, `:` or `-`. Names: 1–32 of `A-Z a-z 0-9 space . _ ' ( ) -`. A bad or duplicate entry stops startup with its entry number (never its value). `CLIENT_NAMES_FILE` reads them from a file |
+| `CLIENT_NETWORKS` | (none) | `label=cidr` entries, e.g. `LAN=192.168.1.0/24,IoT=192.168.20.0/24,VPN=10.89.5.0/24`. Labels each client by its newest IP; the first match wins |
+
+What the Clients view shows:
+
+- A name from `CLIENT_NAMES`, else the MAC.
+- **several clients**: two or more devices asked for the same name in the same second.
+- **unknown client**: no ACL line matched. Usually a gap: the lines were rotated away before blocktop read them (Health counts gaps). It can also mean the ACL log could not be read.
+- **before client tracking**: blocks from before the first ACL line blocktop read.
+- An IP: a device that queried Unbound directly, not through dnsmasq.
+
+**Counts are blocks that reached Unbound, not every attempt.** A repeat query that dnsmasq answers from its cache (your lists answer with a 1-hour TTL) is in neither log. So a device shows roughly one block per domain per TTL, the same as the rest of blocktop.
+
+**Privacy:** this records which device was blocked from which domain, for `DAYS_KEEP_DATA`. Raw ACL rows are kept 3 hours (only until they are matched). `blocktop forget-clients` deletes every stored client at once (MACs, IPs, per-device counts) and keeps the totals; turning `CLIENTS` off stops collecting, and old client rows then age out.
+
+Check that the SSH user can read the log, on the Firewalla: `tail -n1 /alog/dnsmasq-acl.log` (no sudo).
 
 ## Alerts
 
@@ -120,7 +146,7 @@ Conditions: `stale`, `breaker` (circuit breaker open), `rotation` (checksum mism
 
 | Key | Action |
 |---|---|
-| `1` … `6` / `Tab` | Domains · Clients (off in v1) · TLDs · Health · New (first blocked in the last `NEW_WINDOW_HOURS`) · Lists (blocks per blocklist) |
+| `1` … `6` / `Tab` | Domains · Clients (blocks per device, `CLIENTS=on`) · TLDs · Health · New (first blocked in the last `NEW_WINDOW_HOURS`) · Lists (blocks per blocklist) |
 | `o` | Look up the highlighted site or domain (`LOOKUP_URL`, default Cisco Talos). Web UI: opens a new tab. Terminal: copies the link (OSC 52) and shows it, since the container has no browser. Off in the TLDs view |
 | Drill-down: links / `o` | One clickable lookup link per level (`a.b.nytimes.com` · `b.nytimes.com` · `nytimes.com`); `o` opens the full name |
 | `t` | Blocklist tag on each domain in the flat Domains view (`g`) |
@@ -130,9 +156,9 @@ Conditions: `stale`, `breaker` (circuit breaker open), `rotation` (checksum mism
 | Trend marks (legend under the columns; `?` explains every symbol) | Next to each count: `▲` at least 25% more than the previous period of the same length, `▼` at least 20% fewer, `★` none before. Shown only once the database holds that whole previous period |
 | `x` | Expand / collapse every site into a subdomain tree (default: collapsed to the registrable site, e.g. `doubleclick.net`) |
 | `g` | Group by site / flat list of full domains |
-| `Enter` | On a site row: expand or collapse it. On a domain row: drill down: per-window counts, 24 h hourly sparkline, matching blocklist zone, query types, allow commands |
+| `Enter` | On a site row: expand or collapse it. On a domain row: drill down: per-window counts, 24 h hourly sparkline, matching blocklist zone, query types, clients (`CLIENTS=on`), allow commands. On a client row: name, MAC, IPs, network, per-window counts and its top blocked domains (Enter on one drills down) |
 | Drill-down: `a` | Copy the allow commands (OSC 52). See [Allowing a domain](FIREWALLA.md#allowing-a-domain) |
-| `p` / `e` / `?` / `q` | Pause · export CSV+JSON of Domains/TLDs/New/Lists to `/data/db/exports` · help · quit |
+| `p` / `e` / `?` / `q` | Pause · export CSV+JSON of Domains/Clients/TLDs/New/Lists to `/data/db/exports` · help · quit |
 | Live window: `f` / `/` / `Esc` | Follow off / on · filter · back |
 
 ## Web UI on your LAN
@@ -150,7 +176,7 @@ Loopback only: publish `127.0.0.1:8080:8080` and `[::1]:8080:8080` instead (the 
 
 ## JSON API
 
-`GET /api/summary?top=N` (top-N per window, default 5, capped at `TOP_N`), served with the web UI. Read-only. Flat keys for dashboards: `status`, `stale`, `last_success`, `blocked_<window>`, `block_pct_<window>` (`null` until there are two query-stat samples), `new_domains`; plus `windows[]` (`key`, `title`, `since`, `blocked`, `block_pct`, `top[]`, `lists[]` with `name`/`file`/`removed`/`blocked`/`share_pct`) and `query_stats`. Windows hidden by `DAYS_KEEP_DATA` are left out.
+`GET /api/summary?top=N` (top-N per window, default 5, capped at `TOP_N`), served with the web UI. Read-only. Flat keys for dashboards: `status`, `stale`, `last_success`, `blocked_<window>`, `block_pct_<window>` (`null` until there are two query-stat samples), `new_domains`; plus `windows[]` (`key`, `title`, `since`, `blocked`, `block_pct`, `top[]`, `lists[]` with `name`/`file`/`removed`/`blocked`/`share_pct`, and with `CLIENTS=on` `clients[]` with `client`/`name`/`count`) and `query_stats`. Windows hidden by `DAYS_KEEP_DATA` are left out.
 
 gethomepage `customapi` example:
 

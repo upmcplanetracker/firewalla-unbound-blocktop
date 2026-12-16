@@ -53,10 +53,16 @@ Any `blocks.log.<epoch>` files left over from a crash are finished off by the ne
 | `zone_owner(zone, file)` | The list Unbound uses per zone (first current file by name); rebuilt when an index changes |
 | `pulls` / `pull_requests` / `meta` | History, the UI→daemon queue, and status |
 | `alerts_sent(key, last_sent_utc)` | Alerts currently active and when each was last sent (dedup, cooldown, resolve) |
+| `acl_events(ts, domain, mac, ip)` | dnsmasq ACL log rows (`CLIENTS=on`), kept 3 h, joined to blocks by (domain, ts ± 1) |
+| `clients(mac, ip4, ip6, first_seen, last_seen)` | Every device seen in the ACL log, newest addresses |
 
 `list` is `''` (unattributed) in v1. `''` is used instead of NULL so the upsert key stays unique. v2 hooks: `blocktop.attribute.Attributor` (no-op today), and the `source` column for more than one Firewalla.
 
-Schema v2 adds `raw_blocks`, `qstats`, `domains`; v3 adds `domains.zone` and the list tables. Upgrades backfill from `hits` once.
+Schema v2 adds `raw_blocks`, `qstats`, `domains`; v3 adds `domains.zone` and the list tables; v4 adds `acl_events` and `clients`. Upgrades backfill from `hits` once.
+
+## Clients (`CLIENTS=on`)
+
+`blocktop.acl` reads Firewalla's dnsmasq ACL log, read-only, with `stat` + `dd`; the `dd` runs only if the file is still the inode just listed. The position is (inode, offset) in `meta`. After a rotation the rest of the tracked inode is read from `.1`; if it is already past `.1` the missing lines are a gap (counted, shown in Health). Each Unbound pull reads the ACL log right after listing the block log, so the ACL lines for every block it drains are already local. At ingest, a block whose client is loopback gets the one MAC that asked for that domain within ±1 s, `*` for several, `?` for none; blocks older than the first ACL line keep `127.0.0.1`. The result goes into the existing `hits.client` / `live_events.client` columns, in the same transaction as today.
 
 ## Blocklist attribution
 
@@ -79,4 +85,4 @@ Each pull samples Unbound's counters *before* listing the log, so every block lo
 
 ## Out of scope for v1
 
-RPZ (plan.md §17), Prometheus metrics, multiple Firewallas, and the Clients view (Unbound only ever sees dnsmasq as the client).
+RPZ (plan.md §17), Prometheus metrics, multiple Firewallas, automatic client names from Firewalla.

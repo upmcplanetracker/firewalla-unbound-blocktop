@@ -41,3 +41,18 @@ Done: v1 (§12/§14), v1.1 (§15), v1.2 (§16). Current: plan.md §18. Branch: `
 ## §25 no lookup on TLDs
 - [x] `t:` row key, warning, help + CONFIG.md, test
 - [ ] PR → `main`
+
+## §26 client attribution (dnsmasq ACL log)
+- [x] plan (§26)
+- [x] config: `CLIENTS`, `CLIENT_PULL_MINUTES`, `ACL_LOG`, `CLIENT_NAMES(_FILE)`, `CLIENT_NETWORKS` + validation
+- [x] `acl.py` parser + `acl_events`/`clients` tables
+- [x] remote: read-only ACL stat/dd, inode tracking, gap detection
+- [x] daemon: ACL schedule + poll before every Unbound pull/follow; heartbeat covers both
+- [x] join at ingest (`mac` / `*` / `?`)
+- [x] UI: Clients view, client screen, drill clients, live column; API; Health
+- [x] retention + `blocktop forget-clients`
+- [x] tests (fake MACs, doc-range IPs) + ruff/mypy
+- [x] docs: CONFIG, FIREWALLA, ARCHITECTURE, README, SECURITY, .env.example
+- [ ] manual check on box (LAN + WireGuard client)
+- [ ] PR → `main`
+- [ ] later: automatic names from Firewalla (verify on box first)

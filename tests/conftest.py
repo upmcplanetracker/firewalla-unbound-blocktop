@@ -35,6 +35,22 @@ def block_line(
     return f"[{ts}] unbound[2144510:0] info: {zone}. {action} {client}@{port} {qname}. {qtype} IN\n"
 
 
+def acl_line(
+    ts: int,
+    domain: str,
+    mac: str = "02:00:00:00:00:01",
+    *,
+    ip4: str = "192.0.2.10",
+    ip6: str = "",
+    verdict: str = "Allowed",
+) -> str:
+    """A Firewalla dnsmasq ACL log line in the format verified on a Gold Plus (2026-12-16)."""
+    return (
+        f"Dec 16 14:10:44 localhost dnsmasq[2897729]: [ACL][{verdict}]ts={ts} mac={mac} "
+        f"sh={ip4} sh6={ip6} dn={domain} pid=0\n"
+    )
+
+
 @dataclass
 class Clock:
     """Mutable fake clock."""
@@ -61,6 +77,22 @@ class Env:
     def append(self, text: str) -> None:
         with self.active.open("a", encoding="utf-8") as fh:
             fh.write(text)
+
+    @property
+    def acl(self) -> Path:
+        return Path(self.cfg.acl_log)
+
+    def acl_append(self, text: str) -> None:
+        with self.acl.open("a", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def acl_rotate(self) -> None:
+        """Like Firewalla's logrotate: current → .1 (old .1 → .2), then a fresh current file."""
+        old = self.acl.with_name(self.acl.name + ".1")
+        if old.exists():
+            old.rename(self.acl.with_name(self.acl.name + ".2"))
+        self.acl.rename(old)
+        self.acl.touch()
 
     def conn(self):  # type: ignore[no-untyped-def]
         return store.connect_rw(self.cfg.db_path)
@@ -127,6 +159,7 @@ def make_env(tmp_path: Path) -> Callable[..., Env]:
             "DB_PATH": str(tmp_path / "data" / "db" / "blocktop.db"),
             "RUN_DIR": str(tmp_path / "run"),
             "LIST_DIR": str(tmp_path / "fw" / "unbound_local"),
+            "ACL_LOG": str(tmp_path / "fw" / "alog" / "dnsmasq-acl.log"),
             "MIN_FREE_MB": "0",
             "PULL_BACKOFF_BASE": "0",
         }
@@ -135,6 +168,8 @@ def make_env(tmp_path: Path) -> Callable[..., Env]:
         Path(cfg.list_dir).mkdir(parents=True, exist_ok=True)
         _write_fake_unbound(unbound_dir, fw_dir, cfg.fw_log_name)
         (fw_dir / cfg.fw_log_name).touch()
+        Path(cfg.acl_log).parent.mkdir(parents=True, exist_ok=True)
+        Path(cfg.acl_log).touch()
         return Env(cfg=cfg, fw_dir=fw_dir, unbound_dir=unbound_dir, clock=Clock())
 
     return factory

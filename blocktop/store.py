@@ -21,8 +21,15 @@ from blocktop.attribute import Attributor
 from blocktop.parse import Event
 from blocktop.sites import site_of
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 LIVE_KEEP_SECONDS = 24 * 3600
+ACL_KEEP_SECONDS = 3 * 3600  # raw dnsmasq ACL rows: only needed until the blocks are joined
+ACL_MATCH_SECONDS = 1  # an ACL line and its Unbound block line share the epoch second
+# Client values that are not a device: dnsmasq itself (before client tracking or with it off),
+# several devices in the same second, and no ACL line found.
+CLIENT_SEVERAL = "*"
+CLIENT_UNKNOWN = "?"
+LOOPBACK_CLIENTS = frozenset({"127.0.0.1", "::1"})
 DAY = 86400
 
 _SCHEMA = """
@@ -136,6 +143,23 @@ CREATE TABLE IF NOT EXISTS zone_owner(
     zone TEXT PRIMARY KEY,
     file TEXT NOT NULL
 ) WITHOUT ROWID;
+-- dnsmasq ACL log rows (v4), pruned to ACL_KEEP_SECONDS; joined to blocks by (domain, ts).
+CREATE TABLE IF NOT EXISTS acl_events(
+    ts     INTEGER NOT NULL,
+    domain TEXT    NOT NULL,
+    mac    TEXT    NOT NULL,
+    ip     TEXT    NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS acl_events_domain_ts ON acl_events(domain, ts);
+CREATE INDEX IF NOT EXISTS acl_events_ts ON acl_events(ts);
+-- Every client MAC seen in the ACL log (v4), with its newest addresses.
+CREATE TABLE IF NOT EXISTS clients(
+    mac        TEXT    PRIMARY KEY,
+    ip4        TEXT    NOT NULL DEFAULT '',
+    ip6        TEXT    NOT NULL DEFAULT '',
+    first_seen INTEGER NOT NULL,
+    last_seen  INTEGER NOT NULL
+) WITHOUT ROWID;
 -- v2 notifications hook: unused in v1
 CREATE TABLE IF NOT EXISTS alerts_sent(key TEXT PRIMARY KEY, last_sent_utc INTEGER NOT NULL);
 """
@@ -186,6 +210,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
     v2 adds ``raw_blocks``, ``qstats`` and ``domains`` (created by the schema script);
     ``domains`` is backfilled once from ``hits`` so the Newly blocked view has a baseline.
     v3 adds ``domains.zone`` (backfilled from ``hits``) and the blocklist tables.
+    v4 adds ``acl_events`` and ``clients`` (created by the schema script, nothing to backfill).
     """
     row = conn.execute("SELECT v FROM meta WHERE k='schema_version'").fetchone()
     version = int(row[0]) if row else 0
@@ -577,6 +602,8 @@ def prune(conn: sqlite3.Connection, cutoff: int, now: int) -> dict[str, int]:
             ("qstats", "DELETE FROM qstats WHERE ts < ?", cutoff),
             ("domains", "DELETE FROM domains WHERE last_seen < ?", cutoff),
             ("lists", "DELETE FROM lists WHERE removed IS NOT NULL AND removed < ?", cutoff),
+            ("clients", "DELETE FROM clients WHERE last_seen < ?", cutoff),
+            ("acl_events", "DELETE FROM acl_events WHERE ts < ?", now - ACL_KEEP_SECONDS),
             (
                 "list_zones",
                 "DELETE FROM list_zones WHERE file NOT IN (SELECT file FROM lists) AND ? >= 0",
@@ -961,3 +988,158 @@ def owner_names(conn: sqlite3.Connection, domains: Iterable[str]) -> dict[str, s
         if row:
             names[domain] = str(row[0])
     return names
+
+
+# ----------------------------------------------------------------- clients
+
+
+class AclRow(NamedTuple):
+    """One allowed query from Firewalla's dnsmasq ACL log."""
+
+    ts: int
+    domain: str
+    mac: str
+    ip4: str
+    ip6: str
+
+
+def acl_commit(conn: sqlite3.Connection, rows: Sequence[AclRow], now: int, **meta: object) -> None:
+    """Store ACL rows, refresh ``clients`` and set ``meta`` (the read position) atomically."""
+    newest: dict[str, AclRow] = {}
+    first: dict[str, int] = {}
+    for r in rows:
+        if r.mac not in newest or r.ts >= newest[r.mac].ts:
+            newest[r.mac] = r
+        first[r.mac] = min(first.get(r.mac, r.ts), r.ts)
+    floor = now - ACL_KEEP_SECONDS
+    with transaction(conn):
+        conn.executemany(
+            "INSERT INTO acl_events(ts, domain, mac, ip) VALUES(?,?,?,?)",
+            [(r.ts, r.domain, r.mac, r.ip4 or r.ip6) for r in rows if r.ts >= floor],
+        )
+        conn.executemany(
+            "INSERT INTO clients(mac, ip4, ip6, first_seen, last_seen) VALUES(?,?,?,?,?)"
+            " ON CONFLICT DO UPDATE SET"
+            " ip4 = CASE WHEN excluded.ip4 != '' AND excluded.last_seen >= last_seen"
+            "   THEN excluded.ip4 ELSE ip4 END,"
+            " ip6 = CASE WHEN excluded.ip6 != '' AND excluded.last_seen >= last_seen"
+            "   THEN excluded.ip6 ELSE ip6 END,"
+            " first_seen = MIN(first_seen, excluded.first_seen),"
+            " last_seen = MAX(last_seen, excluded.last_seen)",
+            [(m, r.ip4, r.ip6, first[m], r.ts) for m, r in newest.items()],
+        )
+        conn.execute("DELETE FROM acl_events WHERE ts < ?", (floor,))
+        meta_set(conn, **meta)
+
+
+def resolve_client(conn: sqlite3.Connection, domain: str, ts: int) -> str:
+    """The device behind a block: its MAC, :data:`CLIENT_SEVERAL` or :data:`CLIENT_UNKNOWN`."""
+    macs = [
+        str(m)
+        for (m,) in conn.execute(
+            "SELECT DISTINCT mac FROM acl_events WHERE domain=? AND ts BETWEEN ? AND ? LIMIT 2",
+            (domain, ts - ACL_MATCH_SECONDS, ts + ACL_MATCH_SECONDS),
+        )
+    ]
+    if not macs:
+        return CLIENT_UNKNOWN
+    return macs[0] if len(macs) == 1 else CLIENT_SEVERAL
+
+
+def top_clients(
+    conn: sqlite3.Connection, since: int, limit: int, *, substring: str = ""
+) -> list[tuple[str, int]]:
+    """Blocks per client since ``since`` (``substring`` filters on the domain)."""
+    like = f"%{substring.lower()}%" if substring else "%"
+    return [
+        (str(c), int(n))
+        for c, n in conn.execute(
+            "SELECT client, SUM(n) FROM hits WHERE bucket >= ? AND domain LIKE ?"
+            " GROUP BY client ORDER BY 2 DESC, 1 LIMIT ?",
+            (since, like, limit),
+        )
+    ]
+
+
+def client_domains(
+    conn: sqlite3.Connection, client: str, since: int, limit: int
+) -> list[tuple[str, int]]:
+    """Top blocked domains for one client since ``since``."""
+    return [
+        (str(d), int(n))
+        for d, n in conn.execute(
+            "SELECT domain, SUM(n) FROM hits WHERE client=? AND bucket >= ?"
+            " GROUP BY domain ORDER BY 2 DESC, 1 LIMIT ?",
+            (client, since, limit),
+        )
+    ]
+
+
+def domain_clients(conn: sqlite3.Connection, domain: str, limit: int) -> list[tuple[str, int]]:
+    """Clients blocked from one domain (whole retention), most blocks first."""
+    return [
+        (str(c), int(n))
+        for c, n in conn.execute(
+            "SELECT client, SUM(n) FROM hits WHERE domain=?"
+            " GROUP BY client ORDER BY 2 DESC LIMIT ?",
+            (domain, limit),
+        )
+    ]
+
+
+def client_addresses(conn: sqlite3.Connection) -> dict[str, tuple[str, str]]:
+    """Newest ``(ip4, ip6)`` per MAC."""
+    return {
+        str(m): (str(a), str(b)) for m, a, b in conn.execute("SELECT mac, ip4, ip6 FROM clients")
+    }
+
+
+def forget_clients(conn: sqlite3.Connection) -> dict[str, int]:
+    """Drop every stored client: blocks go back to dnsmasq's ``127.0.0.1``.
+
+    ``hits`` rows that only differed by client are merged (summed) in the same transaction.
+    """
+    done: dict[str, int] = {}
+    with transaction(conn):
+        done["hits"] = conn.execute(
+            "SELECT COUNT(*) FROM hits WHERE client != '127.0.0.1'"
+        ).fetchone()[0]
+        conn.execute(
+            "CREATE TEMP TABLE forget_hits AS SELECT bucket, domain, zone, qtype, list, action,"
+            " source, SUM(n) AS n FROM hits WHERE client != '127.0.0.1'"
+            " GROUP BY bucket, domain, zone, qtype, list, action, source"
+        )
+        conn.execute("DELETE FROM hits WHERE client != '127.0.0.1'")
+        conn.execute(
+            "INSERT INTO hits(bucket, domain, zone, qtype, client, list, action, source, n)"
+            " SELECT bucket, domain, zone, qtype, '127.0.0.1', list, action, source, n"
+            " FROM forget_hits WHERE true ON CONFLICT DO UPDATE SET n = n + excluded.n"
+        )
+        conn.execute("DROP TABLE forget_hits")
+        done["live_events"] = conn.execute(
+            "UPDATE live_events SET client='127.0.0.1' WHERE client != '127.0.0.1'"
+        ).rowcount
+        done["clients"] = conn.execute("DELETE FROM clients").rowcount
+        done["acl_events"] = conn.execute("DELETE FROM acl_events").rowcount
+        meta_set(conn, acl_since=None)
+    return done
+
+
+def client_coverage(conn: sqlite3.Connection, since: int) -> tuple[int, int, int]:
+    """``(total, several, unknown)`` blocks since ``since`` (Health: how well the join works)."""
+    row = conn.execute(
+        "SELECT COALESCE(SUM(n), 0),"
+        " COALESCE(SUM(CASE WHEN client = ? THEN n END), 0),"
+        " COALESCE(SUM(CASE WHEN client = ? THEN n END), 0)"
+        " FROM hits WHERE bucket >= ?",
+        (CLIENT_SEVERAL, CLIENT_UNKNOWN, since),
+    ).fetchone()
+    return int(row[0]), int(row[1]), int(row[2])
+
+
+def client_total(conn: sqlite3.Connection, client: str, since: int) -> int:
+    """Blocks for one client since ``since``."""
+    row = conn.execute(
+        "SELECT COALESCE(SUM(n), 0) FROM hits WHERE client=? AND bucket >= ?", (client, since)
+    ).fetchone()
+    return int(row[0])

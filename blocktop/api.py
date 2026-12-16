@@ -1,7 +1,8 @@
 """Read-only JSON summary for dashboards (gethomepage ``customapi``), served by ``blocktop web``.
 
-``GET /api/summary[?top=N]`` returns status, per-window totals with block % and top-N, and
-flat convenience keys (``blocked_24h`` …) so a dashboard widget needs no array paths.
+``GET /api/summary[?top=N]`` returns status, per-window totals with block % and top-N (and the
+top-N clients with ``CLIENTS=on``), and flat convenience keys (``blocked_24h`` …) so a
+dashboard widget needs no array paths.
 """
 
 from __future__ import annotations
@@ -11,11 +12,19 @@ from typing import Any
 
 from aiohttp import web
 
-from blocktop import __version__
+from blocktop import __version__, clients
 from blocktop.config import Config
 from blocktop.ui.data import Reader
 
 DEFAULT_TOP = 5
+
+
+def _clients(reader: Reader, since: int, top: int) -> list[dict[str, Any]]:
+    """Top clients for a window (``CLIENTS=on``). Names come from config, never the request."""
+    return [
+        {"client": c, "name": clients.label(reader.cfg, c), "count": n}
+        for c, n in reader.top_clients(since, "")[:top]
+    ]
 
 
 def summary(reader: Reader, top: int = DEFAULT_TOP) -> dict[str, Any]:
@@ -49,6 +58,7 @@ def summary(reader: Reader, top: int = DEFAULT_TOP) -> dict[str, Any]:
                     for c in (reader.lists_top(w.since) if cfg.lists_enabled else [])
                     if c.blocks
                 ],
+                **({"clients": _clients(reader, w.since, top)} if cfg.clients_enabled else {}),
             }
         )
         flat[f"blocked_{w.key}"] = blocked

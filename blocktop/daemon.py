@@ -27,6 +27,11 @@ NO_RETRY_KINDS = frozenset({"hostkey", "auth", "refused"})
 WEEK = 7 * 86400
 
 
+def _minutes(seconds: int) -> int:
+    """Whole minutes, rounded up (never "0 min" while something is still ahead)."""
+    return max(0, seconds + 59) // 60
+
+
 def touch(path: Path) -> None:
     """Update the heartbeat file (mode 0600)."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -62,6 +67,7 @@ class Daemon:
         self.sender = sender or (alerts.http_sender(cfg) if cfg.notify_url else None)
         self.next_alert_check = now + alerts.CHECK_EVERY
         self.next_heartbeat = now + cfg.heartbeat_minutes * 60
+        self.next_acl = now + cfg.pull_startup_delay
         store.meta_set(conn, next_pull=self.next_pull, status="starting")
 
     # --------------------------------------------------------------- waiting
@@ -174,6 +180,25 @@ class Daemon:
         self._record_failure(err)
         return False
 
+    def run_acl(self) -> None:
+        """ACL-only poll (``CLIENTS=on``). Failures are logged and shown in Health; they never
+        count towards the breaker, which belongs to the Unbound pull."""
+        try:
+            self.puller.pull_acl()
+        except PullBusyError:
+            return
+        except (RemoteError, OSError, sqlite3.Error) as exc:
+            log.warning("client log poll failed: %s", exc)
+            store.meta_set(
+                self.conn, acl_status=f"error: {str(exc)[:200]}", acl_last_try=int(self.clock())
+            )
+
+    def _acl_due(self) -> int:
+        """When the next ACL poll is due: ``CLIENT_PULL_MINUTES`` after the last attempt
+        (every Unbound pull polls it too)."""
+        last = int(store.meta_get(self.conn, "acl_last_try", "0") or 0)
+        return max(self.next_acl, last + self.cfg.client_pull_minutes * 60)
+
     def _record_failure(self, err: str) -> None:
         now = int(self.clock())
         self.failures += 1
@@ -192,19 +217,33 @@ class Daemon:
     # ------------------------------------------------------------------ loop
 
     def _heartbeat(self, now: int, next_pull: int) -> None:
-        """Every ``HEARTBEAT_MINUTES``, log when the next scheduled pull is due (0 = off)."""
+        """Every ``HEARTBEAT_MINUTES``, log when the next scheduled pull is due (0 = off).
+
+        With ``CLIENTS=on`` the same line also says when the client log was last read and
+        when the next read is due, so one line covers both pulls.
+        """
         if not self.cfg.heartbeat_minutes or now < self.next_heartbeat:
             return
         self.next_heartbeat = now + self.cfg.heartbeat_minutes * 60
         if next_pull - now <= 60:
             return  # the pull's own log line is about to follow
         fmt = "%Y-%m-%d %H:%M %Z"
-        log.info(
-            "heartbeat: %s - next scheduled pull is %s, %d min left",
+        line = "heartbeat: %s - next scheduled pull is %s, %d min left"
+        args: list[object] = [
             datetime.fromtimestamp(now, self.cfg.tz).strftime(fmt),
             datetime.fromtimestamp(next_pull, self.cfg.tz).strftime(fmt),
-            max(0, next_pull - now + 59) // 60,  # round up: never "0 min" while still waiting
-        )
+            _minutes(next_pull - now),
+        ]
+        if self.cfg.clients_enabled:
+            last = int(store.meta_get(self.conn, "acl_last", "0") or 0)
+            status = store.meta_get(self.conn, "acl_status") or "not read yet"
+            line += "; client log read %s (%s), next in %d min"
+            args += [
+                f"{(now - last) // 60} min ago" if last else "never",
+                status,
+                _minutes(self._acl_due() - now),
+            ]
+        log.info(line, *args)
 
     def _maintenance(self, now: int) -> None:
         last_prune = int(store.meta_get(self.conn, "last_prune", "0") or 0)
@@ -240,6 +279,10 @@ class Daemon:
             nxt = self.next_pull + interval
             now = int(self.clock())
             self.next_pull = nxt if nxt > now else now + interval
+        now = int(self.clock())
+        if self.cfg.clients_enabled and now >= self._acl_due() and now >= self.breaker_until:
+            self.run_acl()
+            self.next_acl = int(self.clock()) + self.cfg.client_pull_minutes * 60
         shown_next = max(self.next_pull, self.breaker_until)
         store.meta_set(self.conn, next_pull=shown_next)
         self._heartbeat(int(self.clock()), shown_next)
