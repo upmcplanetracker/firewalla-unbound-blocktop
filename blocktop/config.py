@@ -61,6 +61,7 @@ class Config:
     source: str
     # Pull
     pull_interval_minutes: int
+    heartbeat_minutes: int
     pull_timeout_seconds: int
     pull_max_retries: int
     pull_backoff_base: float
@@ -319,6 +320,7 @@ def load(env: Mapping[str, str] | None = None, *, require_ssh: bool = True) -> C
         ).rstrip("/"),
         source=e.str_("SOURCE_NAME", "firewalla", _SAFE_SOURCE),
         pull_interval_minutes=e.int_("PULL_INTERVAL_MINUTES", 60, 5, 1440),
+        heartbeat_minutes=e.int_("HEARTBEAT_MINUTES", 15, 0, 1440),
         pull_timeout_seconds=e.int_("PULL_TIMEOUT_SECONDS", 300, 10, 3600),
         pull_max_retries=e.int_("PULL_MAX_RETRIES", 3, 0, 10),
         pull_backoff_base=e.float_("PULL_BACKOFF_BASE", 5.0, 0.0, 300.0),

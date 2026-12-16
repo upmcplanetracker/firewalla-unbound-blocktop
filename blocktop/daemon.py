@@ -10,6 +10,7 @@ import sqlite3
 import threading
 import time
 from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
 
 from blocktop import alerts, retention, store
@@ -60,6 +61,7 @@ class Daemon:
         self.started = now
         self.sender = sender or (alerts.http_sender(cfg) if cfg.notify_url else None)
         self.next_alert_check = now + alerts.CHECK_EVERY
+        self.next_heartbeat = now + cfg.heartbeat_minutes * 60
         store.meta_set(conn, next_pull=self.next_pull, status="starting")
 
     # --------------------------------------------------------------- waiting
@@ -189,6 +191,19 @@ class Daemon:
 
     # ------------------------------------------------------------------ loop
 
+    def _heartbeat(self, now: int, next_pull: int) -> None:
+        """Every ``HEARTBEAT_MINUTES``, log when the next scheduled pull is due (0 = off)."""
+        if not self.cfg.heartbeat_minutes or now < self.next_heartbeat:
+            return
+        self.next_heartbeat = now + self.cfg.heartbeat_minutes * 60
+        fmt = "%Y-%m-%d %H:%M %Z"
+        log.info(
+            "heartbeat: %s - next scheduled pull is %s, %d min left",
+            datetime.fromtimestamp(now, self.cfg.tz).strftime(fmt),
+            datetime.fromtimestamp(next_pull, self.cfg.tz).strftime(fmt),
+            max(0, next_pull - now + 59) // 60,  # round up: never "0 min" while still waiting
+        )
+
     def _maintenance(self, now: int) -> None:
         last_prune = int(store.meta_get(self.conn, "last_prune", "0") or 0)
         if now - last_prune >= 86400:
@@ -225,6 +240,7 @@ class Daemon:
             self.next_pull = nxt if nxt > now else now + interval
         shown_next = max(self.next_pull, self.breaker_until)
         store.meta_set(self.conn, next_pull=shown_next)
+        self._heartbeat(int(self.clock()), shown_next)
 
     def run_forever(self) -> None:
         """Loop until ``stop`` is set."""

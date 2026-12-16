@@ -21,3 +21,10 @@ Done: v1 (§12/§14), v1.1 (§15), v1.2 (§16). Current: plan.md §18. Branch: `
 ## §20 narrow screens (v1.1.4)
 - [x] hide bar below 90 columns, test, version bump
 - [ ] PR → `main`
+
+## §21 heartbeat
+- [x] config, daemon, docs, tests
+- [ ] PR → `main`
+
+## §22 first paint
+- [x] explicit column widths, test

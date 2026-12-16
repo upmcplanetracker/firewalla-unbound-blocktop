@@ -10,6 +10,7 @@ from datetime import datetime
 from typing import ClassVar, cast
 from zoneinfo import ZoneInfo
 
+from rich.cells import cell_len
 from rich.text import Text
 from textual import events, on
 from textual.app import App, ComposeResult
@@ -441,6 +442,30 @@ class LiveScreen(Screen[None]):
             self.notify(message)
 
 
+class _Rows:
+    """Rows buffered so the column widths are known before the table is first painted.
+
+    ``DataTable`` measures auto-width columns later, when it goes idle; until then it
+    paints them only as wide as their headers, which can stay on screen for seconds.
+    """
+
+    def __init__(self) -> None:
+        self.rows: list[tuple[tuple[object, ...], int, str | None]] = []
+
+    def add_row(self, *cells: object, height: int = 1, key: str | None = None) -> None:
+        """Buffer one row (same arguments as ``DataTable.add_row``)."""
+        self.rows.append((cells, height, key))
+
+    def fill(self, table: DataTable[object], *labels: str) -> None:
+        """Replace ``table``'s columns and rows, giving every column an explicit width."""
+        table.clear(columns=True)
+        for i, label in enumerate(labels):
+            texts = [label, *(str(cells[i]) for cells, _h, _k in self.rows)]
+            table.add_column(label, width=max(cell_len(s) for t in texts for s in t.split("\n")))
+        for cells, height, key in self.rows:
+            table.add_row(*cells, height=height, key=key)
+
+
 class BlocktopApp(App[None]):
     """Dashboard application."""
 
@@ -642,11 +667,9 @@ class BlocktopApp(App[None]):
             col.border_subtitle = w.footer
             table = self.query_one(f"#t-{w.key}", DataTable)
             cursor, cursor_key = table.cursor_row, self._bt_cursor_key(table)
-            # Rebuild the columns too: auto widths never shrink after a resize.
-            table.clear(columns=True)
-            table.add_columns("#", "Site / domain", "Count", *([""] if show_bar else []))
+            buf = _Rows()
             if tree:
-                rows = self._bt_fill_tree(table, w.since, name_width, show_bar, prev)
+                rows = self._bt_fill_tree(buf, w.since, name_width, show_bar, prev)
             else:
                 kind = "domain" if self.view == "domains" else "tld"
                 rows = self.reader.top(w.since, kind, self.filter)
@@ -663,7 +686,7 @@ class BlocktopApp(App[None]):
                         last = label.plain.rsplit("\n", 1)[-1]
                         sep = " · " if len(last) + len(tag) + 3 <= name_width else "\n"
                         label.append(f"{sep}{tag}", style="dim cyan")
-                    table.add_row(
+                    buf.add_row(
                         rank,
                         label,
                         count_cell(n, None if prev is None else prev.get(name, 0)),
@@ -671,6 +694,7 @@ class BlocktopApp(App[None]):
                         height=label.plain.count("\n") + 1,
                         key=f"d:{name}",
                     )
+            buf.fill(table, "#", "Site / domain", "Count", *([""] if show_bar else []))
             self._bt_rows[w.key] = rows
             if table.row_count:
                 try:
@@ -689,7 +713,7 @@ class BlocktopApp(App[None]):
 
     def _bt_fill_tree(
         self,
-        table: DataTable[object],
+        table: _Rows,
         since: int,
         name_width: int,
         show_bar: bool,
@@ -862,12 +886,12 @@ class BlocktopApp(App[None]):
         self.query_one("#new-summary", Static).update(t)
         table = self.query_one("#new-table", DataTable)
         cursor_key = self._bt_cursor_key(table)
-        table.clear()
+        buf = _Rows()
         peak = rows[0][2] if rows else 0
         name_width = max(20, (self._bt_width or self.size.width or 160) - 80)
         for rank, (domain, first, last, n) in enumerate(rows, 1):
             name = wrap(domain, name_width)
-            table.add_row(
+            buf.add_row(
                 rank,
                 name,
                 f"{fmt_local(first, cfg.tz, '%m-%d %H:%M')} ({ago(first, now)})",
@@ -877,6 +901,7 @@ class BlocktopApp(App[None]):
                 height=name.count("\n") + 1,
                 key=f"d:{domain}",
             )
+        buf.fill(table, "#", "Domain", "First blocked", "Last blocked", "Count", "")
         self._bt_rows = {"new": [(d, n) for d, _f, _l, n in rows]}
         if table.row_count and cursor_key:
             with contextlib.suppress(Exception):  # row gone: cursor stays where it was
