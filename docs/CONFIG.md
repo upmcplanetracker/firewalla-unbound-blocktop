@@ -97,7 +97,7 @@ Conditions: `stale`, `breaker` (circuit breaker open), `rotation` (checksum mism
 | Variable | Default | Notes |
 |---|---|---|
 | `LIVE_WINDOW_MINUTES` | `5` | |
-| `LIVE_POLL_SECONDS` | `10` | Follow-mode pull interval (minimum 5) |
+| `LIVE_POLL_SECONDS` | `10` | Follow-mode pull interval (minimum 5). Follow starts when the Live window opens |
 | `LIVE_FOLLOW_MAX_MINUTES` | `15` | Follow mode turns itself off after this, so it can't keep hitting the Firewalla |
 
 ## UI
@@ -125,7 +125,7 @@ Conditions: `stale`, `breaker` (circuit breaker open), `rotation` (checksum mism
 | Drill-down: links / `o` | One clickable lookup link per level (`a.b.nytimes.com` · `b.nytimes.com` · `nytimes.com`); `o` opens the full name |
 | `t` | Blocklist tag on each domain in the flat Domains view (`g`) |
 | `r` | Pull now; stays on the current view and refreshes when the pull finishes. Extra presses are ignored while it is pending (and for 5 s) |
-| `L` | Open the Live window (last 5 minutes; `r` and `f` work inside it) |
+| `L` | Open the Live window (last 5 minutes); pulls at once and follows. `f` stops or restarts, `r` pulls now |
 | `/` | Filter by domain substring (`Esc` clears it) |
 | Trend marks (legend under the columns; `?` explains every symbol) | Next to each count: `▲` at least 25% more than the previous period of the same length, `▼` at least 20% fewer, `★` none before. Shown only once the database holds that whole previous period |
 | `x` | Expand / collapse every site into a subdomain tree (default: collapsed to the registrable site, e.g. `doubleclick.net`) |
@@ -133,7 +133,7 @@ Conditions: `stale`, `breaker` (circuit breaker open), `rotation` (checksum mism
 | `Enter` | On a site row: expand or collapse it. On a domain row: drill down: per-window counts, 24 h hourly sparkline, matching blocklist zone, query types, allow commands |
 | Drill-down: `a` | Copy the allow commands (OSC 52). See [Allowing a domain](FIREWALLA.md#allowing-a-domain) |
 | `p` / `e` / `?` / `q` | Pause · export CSV+JSON of Domains/TLDs/New/Lists to `/data/db/exports` · help · quit |
-| Live window: `f` / `/` / `Esc` | Follow mode · filter · back |
+| Live window: `f` / `/` / `Esc` | Follow off / on · filter · back |
 
 ## Web UI on your LAN
 

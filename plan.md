@@ -284,3 +284,6 @@ Branch `feat/heartbeat-log`. Daemon logs time, next scheduled pull and minutes l
 
 ## 22. First paint with header-width columns
 Same branch. `DataTable` sizes auto columns when idle, so the first paint could show names cut and no bar for seconds. `_Rows` sets explicit widths (Domains, TLDs, New).
+
+## 23. Live follows on open
+Branch `fix/live-auto-follow`. `L` only showed what was already pulled until `f` was pressed. It now starts follow (same poll interval and auto-stop); `L` on the Live screen is a no-op.

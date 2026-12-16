@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import re
 import shutil
+import threading
 import time
 from pathlib import Path
 
 import pytest
+from textual.widgets import DataTable
 
 from blocktop import store
+from blocktop.daemon import Daemon
 from blocktop.ui.app import BlocktopApp, LiveScreen, header_text, view_bar
 from blocktop.ui.data import Cooldown, Reader, bar, collapse, wrap
 from tests.conftest import SAMPLE, block_line
@@ -111,6 +114,9 @@ async def test_dashboard_smoke(make_env) -> None:  # type: ignore[no-untyped-def
         assert isinstance(app.screen, LiveScreen)
         live = app.screen
         assert live.query_one("#live-table").row_count >= 1
+        assert live.following_until > 0  # follows on open
+        await pilot.press("f")
+        assert live.following_until == 0
         await pilot.press("f")
         assert live.following_until > 0
         live.following_until = 1  # simulate LIVE_FOLLOW_MAX_MINUTES elapsed
@@ -199,7 +205,7 @@ async def test_pull_key_mashing_requests_once(make_env) -> None:  # type: ignore
         live = app.screen
         live.notify = lambda message, **_: notes.append(str(message))  # type: ignore[method-assign,assignment]
         await pilot.press("r", "r", "r")
-        assert notes == ["pull requested", "pull requested"]
+        assert [n for n in notes if not n.startswith("follow on")] == ["pull requested"] * 2
     rows = conn.execute("SELECT COUNT(*) FROM pull_requests").fetchone()[0]
     assert rows == 1  # dashboard request still unclaimed: live request coalesced into it
 
@@ -344,3 +350,36 @@ def test_header_shows_firewalla_name(make_env, name: str, shown: str) -> None:  
     env.conn()
     text = header_text(Reader(env.cfg)).plain
     assert f"{shown} (192.168.1.1)" in text
+
+
+async def test_live_follows_on_open(make_env) -> None:  # type: ignore[no-untyped-def]
+    env = make_env(LIVE_POLL_SECONDS="5")
+    env.clock.now = int(time.time())
+    conn = env.conn()
+    d = Daemon(env.cfg, conn, env.puller(conn), clock=env.clock, stop=threading.Event())
+    d.next_pull = int(env.clock.now) + 3600  # only on-demand pulls in this test
+    app = BlocktopApp(env.cfg)
+    async with app.run_test(size=(120, 30)) as pilot:
+        await pilot.pause()
+        env.append(block_line(int(env.clock.now) - 10, "first.example.com") + "\n")
+        await pilot.press("L")
+        await pilot.pause()
+        d.tick()  # serves the request made on open
+        screen = app.screen
+        assert isinstance(screen, LiveScreen)
+        screen.refresh_live()
+        assert screen.query_one("#live-table", DataTable).row_count == 1
+
+        env.append(block_line(int(env.clock.now) - 5, "second.example.com") + "\n")
+        env.clock.now += 10
+        await pilot.pause(5.5)  # one follow interval
+        d.tick()
+        screen.refresh_live()
+        assert screen.query_one("#live-table", DataTable).row_count == 2
+
+        await pilot.press("L")  # already open: no second screen
+        await pilot.pause()
+        assert app.screen is screen
+        await pilot.press("escape")
+        await pilot.pause()
+        assert screen.following_until == 0
