@@ -294,3 +294,69 @@ Branch `fix/live-auto-follow`. `L` only showed what was already pulled until `f`
 
 ## 25. No lookup on TLD rows
 Branch `fix/no-lookup-on-tlds`. TLD rows reused the `d:` row key, so `o` sent a bare TLD (`com`) to `LOOKUP_URL`. TLD rows now use `t:`, and `o` there shows a warning instead.
+## 26. Client attribution from Firewalla's dnsmasq ACL log
+Branch `feat/client-attribution`. Unbound only sees `127.0.0.1`. Firewalla's patched dnsmasq already writes `/alog/dnsmasq-acl.log` with the real client for every query it forwards. Nothing changes on the Firewalla: blocktop only reads that file.
+
+**Verified on the box (2026-12-16):**
+- Line: `Dec 16 14:10:44 localhost dnsmasq[2897729]: [ACL][Allowed]ts=1797448244 mac=88:ae:dd:70:73:e0 sh=192.168.1.220 sh6= dn=0-0-2day.vercel.app pid=0`. `sh` = IPv4, `sh6` = IPv6, one of them can be empty.
+- The ACL `ts=` equals the Unbound block line epoch for the same query (same second).
+- A repeat query answered from dnsmasq's cache appears in **neither** log. So clients are added to blocks blocktop already counts, never extra blocks.
+- `syslog:adm 0644` (readable as `pi`). Firewalla's logrotate rotates it about every 10 min, `.1` plain, `.2`–`.5` gzip: about 50 min of history.
+- rsyslog collapses repeats: `message repeated N times: [ [ACL][Allowed]ts=… ]`.
+- `[ACL][Blocked]` = Firewalla's own rules, not Unbound. Ignored.
+- One DNS dnsmasq per network (`dnsmasq.dns.<iface>.conf`). All of them log to the same file.
+
+**Off by default (privacy).** `CLIENTS=off|on`. Off: no ACL commands run, the Clients view keeps its "disabled" message, and `hits.client` stays `127.0.0.1` as today.
+
+### Pull
+- `CLIENT_PULL_MINUTES=10` (1–20; >20 is rejected because rotation leaves about 50 min). A separate ACL poll runs on its own schedule and **always right before every Unbound pull and follow poll**, so ACL rows for a block are local before the block is ingested.
+- Remote command (read-only, coreutils only, the path validated like `FW_LOG_DIR`): `stat -c '%i %s'` on `ACL_LOG` and `ACL_LOG.1`, then `tail -c +<offset+1> | head -c <size-offset> | grep -F '[ACL]['`. No writes, deletes or renames: the file belongs to Firewalla.
+- Offset tracked by inode, like `files`. If the inode changes, finish the old inode from `.1` (match by inode), then start the new file at 0. If the old inode is already in `.2.gz` or gone, there's a **gap**: log a warning once, count `acl_gaps`, show it in Health. Blocks in the gap get client `?`.
+- First run with `CLIENTS=on`: read `.1` + current only (no gz backfill; older Unbound blocks have no ACL lines left).
+- `ACL_LOG=/alog/dnsmasq-acl.log` env, for other Firewalla models.
+
+### Parse (`blocktop/acl.py`)
+- Keep `[ACL][Allowed]` only, with `ts mac sh sh6 dn`. `message repeated N times` → N copies. Lowercase the domain, strip the trailing dot. The MAC must match `^([0-9a-f]{2}:){5}[0-9a-f]{2}$`, and IPs are checked with `ipaddress`. Bad lines are counted, never raised.
+- Store `acl_events(ts, domain, mac, ip4, ip6)`, pruned to 3 h (fixed). The index on `(domain, ts)` makes the join cheap.
+
+### Join (at Unbound ingest, same transaction as today)
+- For each block line: ACL rows with the same domain and `|ts_acl − ts_block| ≤ 1`.
+  - 1 distinct MAC → `client = mac`.
+  - More than 1 → `client = '*'` (shown as "several", count kept). Rare: same name, same second, different devices.
+  - 0 → `client = '?'` (gap, or ACL poll failed).
+- The dnsmasq duplicate block line matches the same MAC, so `DEDUP_SECONDS` still applies unchanged.
+- `clients(mac PRIMARY KEY, ip4, ip6, first_seen, last_seen)` is upserted from every ACL row, to show the last IP.
+- `hits`/`live_events` already have `client`: no schema change except the new tables. Old rows keep `127.0.0.1`, shown as "before client tracking".
+
+### Names (this PR) — automatic lookup later
+- `CLIENT_NAMES` = `mac=name` entries, separated by commas or newlines. `CLIENT_NAMES_FILE` comes free from the existing `*_FILE` handling. MACs are case-insensitive, and `-` is accepted as a separator.
+- Validation: a bad MAC or empty name gives a startup warning naming the entry (not the whole value) and skips it. Names are ≤ 32 characters, escaped before Textual markup and HTML (no markup injection). A duplicate MAC means the last one wins, with a warning.
+- Display: `name` if mapped, else the MAC. The drill-down shows `name · mac · ip`.
+- Automatic names from Firewalla (redis host keys): **separate later section**, only after checking it on the box.
+
+### Networks (optional)
+- `CLIENT_NETWORKS=LAN=192.168.1.0/24,VPN=10.89.5.0/24`: label by the client IP's subnet (the first match wins). Unset → no network column.
+
+### UI / API
+- `2 Clients`: top clients per window (name/MAC, network, count, bar), `*` and `?` rows last. Enter → that client's top domains. `o` is off (no domain). `e` export.
+- Domain drill-down: a "Clients" block listing the top clients for that domain.
+- Live view: a client column when on.
+- API: `/api/clients?window=`, and `client` in the existing domain/live JSON. Names come from config, never from the request.
+- Health: ACL last poll, lines, gaps, unmatched %.
+
+### Retention / privacy
+- `hits.client` follows `DAYS_KEEP_DATA`, `acl_events` 3 h, `clients` pruned with `last_seen` > retention.
+- Switching to `off` stops collection. Existing client data ages out. `blocktop --forget-clients` sets `client = '127.0.0.1'` in `hits`/`live_events` and empties `clients`/`acl_events` right away.
+- SECURITY.md and CONFIG.md say plainly that this records which device was blocked from which domain.
+
+### Tests (fixtures with documentation-range IPs and fake MACs, never real ones)
+- Parser: normal, repeated ×N, IPv6-only, `[Blocked]` skipped, bad MAC/IP/garbage counted.
+- Join: exact, ±1 s, 2 s miss → `?`, two MACs → `*`, dnsmasq duplicate → one client.
+- Pull: offset resume, inode change with `.1` read, rotated-past-`.1` gap, `CLIENTS=off` issues no ACL command (fake remote records commands).
+- Config: `CLIENT_NAMES` parse (comma, newline, `-`, uppercase, bad entry skipped, duplicate), `_FILE`, `CLIENT_PULL_MINUTES` > 20 rejected, `CLIENT_NETWORKS` overlap/bad CIDR.
+- UI: Clients view rows and names, markup in a name rendered literally, drill-down clients block, the `o` warning.
+- Retention and `--forget-clients`.
+- Manual on the box: `dig` a listed domain from a LAN host and a WireGuard client, check both clients and the networks.
+
+### Docs
+CONFIG.md (new vars, the cache-hit note: "counts blocks that reached Unbound, not every attempt"), FIREWALLA.md (replace the "always 127.0.0.1" quirk), ARCHITECTURE.md (ACL poll + join), README (one line), SECURITY.md (privacy), `.env.example`.
