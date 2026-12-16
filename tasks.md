@@ -66,3 +66,7 @@ Done: v1 (§12/§14), v1.1 (§15), v1.2 (§16). Current: plan.md §18. Branch: `
 - [x] name order, cleaning, `.lan` suffix; UI wrap, client screen, clickable drill names; Health; API
 - [x] tests (fake redis-cli) + ruff/mypy, docs
 - [ ] PR → `main`
+
+## §29 Esc on drill-downs
+- [x] stop `RowSelected` bubbling (double drill-down), footer `esc Exit`, test, CONFIG.md
+- [ ] PR → `main`

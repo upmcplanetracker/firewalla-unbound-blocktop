@@ -380,3 +380,6 @@ Branch `feat/firewalla-names`. Verified on the Gold Plus (2026-12-16): Redis `ho
 - Names are network data: control characters stripped, 64 chars max, plain text only; only validated MACs/IPs go into click actions.
 - UI: names wrap (Clients view, Live); client screen lists every name, MAC, IPv4/IPv6, network; client names in the domain drill-down are clickable.
 - Schema v5 (three columns on `clients`), version 1.3.0.
+
+## 29. Esc on drill-downs
+Branch `fix/drill-esc-footer`. Enter on a domain in the client screen opened **two** drill-downs: the `RowSelected` event bubbled from the client screen to the app, whose handler opened a second one. The client screen now stops the event, and the app only handles tables on its own screen. Drill-down, client and help screens get a footer showing `esc Exit`.

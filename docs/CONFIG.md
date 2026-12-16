@@ -164,6 +164,7 @@ Conditions: `stale`, `breaker` (circuit breaker open), `rotation` (checksum mism
 | Drill-down: `a` | Copy the allow commands (OSC 52). See [Allowing a domain](FIREWALLA.md#allowing-a-domain) |
 | `p` / `e` / `?` / `q` | Pause · export CSV+JSON of Domains/Clients/TLDs/New/Lists to `/data/db/exports` · help · quit |
 | Live window: `f` / `/` / `Esc` | Follow off / on · filter · back |
+| Drill-down, client and help screens: `Esc` (or `q`) | Exit, back to the screen underneath (shown as `esc Exit` in the footer) |
 
 ## Web UI on your LAN
 
