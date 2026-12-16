@@ -196,6 +196,8 @@ class Daemon:
         if not self.cfg.heartbeat_minutes or now < self.next_heartbeat:
             return
         self.next_heartbeat = now + self.cfg.heartbeat_minutes * 60
+        if next_pull - now <= 60:
+            return  # the pull's own log line is about to follow
         fmt = "%Y-%m-%d %H:%M %Z"
         log.info(
             "heartbeat: %s - next scheduled pull is %s, %d min left",

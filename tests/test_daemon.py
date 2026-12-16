@@ -143,3 +143,13 @@ def test_heartbeat_can_be_disabled(make_env, caplog) -> None:  # type: ignore[no
     env.clock.now += 1800
     d.tick()
     assert "heartbeat" not in caplog.text
+
+
+@pytest.mark.parametrize(("seconds_left", "lines"), [(30, 0), (60, 0), (61, 1)])
+def test_heartbeat_skipped_near_pull(make_env, caplog, seconds_left: int, lines: int) -> None:  # type: ignore[no-untyped-def]
+    env = make_env(PULL_STARTUP_DELAY="3600")
+    d, _conn = make(env)
+    caplog.set_level("INFO", logger="blocktop.daemon")
+    env.clock.now = d.next_pull - seconds_left
+    d.tick()
+    assert caplog.text.count("heartbeat:") == lines
