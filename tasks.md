@@ -28,3 +28,7 @@ Done: v1 (§12/§14), v1.1 (§15), v1.2 (§16). Current: plan.md §18. Branch: `
 
 ## §22 first paint
 - [x] explicit column widths, test
+
+## §23 live follow
+- [x] follow on open, no stacked screens, test, docs
+- [ ] PR → `main`

@@ -200,7 +200,7 @@ class HelpScreen(ModalScreen[None]):
   t          Blocklist tag on each domain (flat list, g)
   r          Pull now (stays on this view, refreshes when done;
              extra presses are ignored until it finishes)
-  L          Open the Live window
+  L          Open the Live window (pulls now and follows)
   /          Filter domains (Esc clears)
   x          Expand / collapse every site into its subdomains (tree)
   g          Group by site / flat list of full domains
@@ -228,7 +228,7 @@ class HelpScreen(ModalScreen[None]):
   partial    Footer: less history than the window covers
 
 [b]Live window[/b]
-  f          Follow: pull every LIVE_POLL_SECONDS (auto-stops)
+  f          Follow off / on: pull every LIVE_POLL_SECONDS (on at open, auto-stops)
   /          Filter by domain
   Esc        Back to dashboard
 
@@ -368,7 +368,7 @@ class LiveScreen(Screen[None]):
         box.can_focus = False
         table.focus()
         self.set_interval(2, self.refresh_live)
-        self.refresh_live()
+        self._bt_start_follow()
 
     def refresh_live(self) -> None:
         """Re-query live events and header."""
@@ -435,6 +435,10 @@ class LiveScreen(Screen[None]):
         if self.following_until:
             self._bt_stop_follow("follow off")
             return
+        self._bt_start_follow()
+
+    def _bt_start_follow(self) -> None:
+        """Pull now, then every ``LIVE_POLL_SECONDS`` until ``LIVE_FOLLOW_MAX_MINUTES``."""
         cfg = self.reader.cfg
         self.following_until = self.reader.now() + cfg.live_follow_max_minutes * 60
         self.reader.request_pull("follow")
@@ -989,7 +993,9 @@ class BlocktopApp(App[None]):
             self.notify("pull complete")
 
     def action_live(self) -> None:
-        """Open the live window without pulling."""
+        """Open the live window (which starts following). No-op if it is already open."""
+        if isinstance(self.screen, LiveScreen):
+            return  # a second copy would leave its own follow timer behind
         self.push_screen(LiveScreen(self.reader))
 
     def action_filter(self) -> None:
