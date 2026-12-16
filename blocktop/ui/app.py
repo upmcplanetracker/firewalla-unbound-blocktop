@@ -487,6 +487,10 @@ class BlocktopApp(App[None]):
     DrillScreen, HelpScreen { align: center middle; }
     #drill-spark { height: 3; }
     #live-table { height: 1fr; }
+    /* │ between footer commands, like the view bar; ^p palette already draws its own. */
+    FooterKey { border-left: solid $foreground 30%; }
+    FooterKey:first-of-type { border-left: none; }
+    FooterKey.-command-palette { border-left: vkey $foreground 20%; }
     """
     BINDINGS: ClassVar[list[BindingType]] = [
         Binding("q", "quit", "Quit"),
