@@ -280,6 +280,44 @@ class Remote:
         except KeyError as exc:
             raise RemoteError("stats", f"missing {exc.args[0]} in stats output") from exc
 
+    # ------------------------------------------------- dnsmasq ACL log (read-only)
+
+    def acl_files(self) -> tuple[RemoteFile | None, RemoteFile | None]:
+        """``(ACL_LOG, ACL_LOG.1)`` with inode and size; ``None`` where a file is missing."""
+        paths = [self.cfg.acl_log, f"{self.cfg.acl_log}.1"]
+        cmd = "; ".join(
+            f"if test -f {shlex.quote(p)}; then stat -c '%i %s' -- {shlex.quote(p)};"
+            " else echo -; fi"
+            for p in paths
+        )
+        lines = self._run(cmd).decode("utf-8", "replace").splitlines()
+        found: list[RemoteFile | None] = []
+        for path, line in zip(paths, [*lines, "-", "-"], strict=False):
+            parts = line.split()
+            ok = len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit()
+            found.append(RemoteFile(int(parts[0]), int(parts[1]), path) if ok else None)
+        return found[0], found[1]
+
+    def read_acl(self, suffix: str, inode: int, offset: int, length: int, out: BinaryIO) -> None:
+        """Stream ``[offset, offset+length)`` of ``ACL_LOG<suffix>`` if it is still ``inode``.
+
+        Raises ``RemoteError("moved")`` if Firewalla rotated the file since it was listed.
+        """
+        if suffix not in {"", ".1"}:
+            raise RemoteError("refused", "unexpected ACL log suffix")
+        path = shlex.quote(self.cfg.acl_log + suffix)
+        try:
+            self._run(
+                f'test "$(stat -c %i -- {path} 2>/dev/null)" = {int(inode)} || exit 3; '
+                f"dd if={path} bs=1M iflag=skip_bytes,count_bytes "
+                f"skip={int(offset)} count={int(length)} status=none",
+                out=out,
+            )
+        except RemoteError as exc:
+            if exc.kind == "command" and str(exc).startswith("command: exit 3:"):
+                raise RemoteError("moved", "ACL log rotated during the read") from exc
+            raise
+
     def delete_rotated(self, name: str) -> None:
         """Delete a blocktop-rotated file. Refuses anything else."""
         if not self.is_rotated(name):

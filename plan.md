@@ -294,6 +294,7 @@ Branch `fix/live-auto-follow`. `L` only showed what was already pulled until `f`
 
 ## 25. No lookup on TLD rows
 Branch `fix/no-lookup-on-tlds`. TLD rows reused the `d:` row key, so `o` sent a bare TLD (`com`) to `LOOKUP_URL`. TLD rows now use `t:`, and `o` there shows a warning instead.
+
 ## 26. Client attribution from Firewalla's dnsmasq ACL log
 Branch `feat/client-attribution`. Unbound only sees `127.0.0.1`. Firewalla's patched dnsmasq already writes `/alog/dnsmasq-acl.log` with the real client for every query it forwards. Nothing changes on the Firewalla: blocktop only reads that file.
 
@@ -360,3 +361,11 @@ Branch `feat/client-attribution`. Unbound only sees `127.0.0.1`. Firewalla's pat
 
 ### Docs
 CONFIG.md (new vars, the cache-hit note: "counts blocks that reached Unbound, not every attempt"), FIREWALLA.md (replace the "always 127.0.0.1" quirk), ARCHITECTURE.md (ACL poll + join), README (one line), SECURITY.md (privacy), `.env.example`.
+
+### Built (2026-12-16): changes from the plan above
+- Bad `CLIENT_NAMES` / `CLIENT_NETWORKS` entries **stop startup** (entry number named, value never echoed), like every other setting, instead of warn-and-skip.
+- Heartbeat: one line covers both pulls (`…; client log read N min ago (ok), next in M min`).
+- API: `clients[]` per window inside `/api/summary` instead of a separate `/api/clients`.
+- Blocks older than the first ACL line keep `127.0.0.1`, shown as "before client tracking".
+- A block whose Unbound client is not loopback (a device querying Unbound directly) keeps its IP.
+- Version 1.2.0, schema v4.

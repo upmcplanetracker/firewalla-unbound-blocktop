@@ -26,15 +26,15 @@ import sqlite3
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from blocktop import store
+from blocktop import acl, store
 from blocktop.allow import parse_allow_file
 from blocktop.attribute import Attributor
 from blocktop.config import Config
 from blocktop.lists import index_lists
-from blocktop.parse import Deduper, parse_chunk
+from blocktop.parse import Deduper, Event, parse_chunk
 from blocktop.remote import Remote, RemoteError, RemoteFile, mirror_file_name
 from blocktop.store import FileState
 
@@ -182,6 +182,9 @@ class Puller:
         if self.cfg.allow_list_enabled:
             self._read_allow_list()
         remote_files = self.remote.list_files()
+        if self.cfg.clients_enabled:
+            # After `find`: the ACL lines for every block up to those sizes are local below.
+            self._poll_acl()
         self._sync(remote_files, stats, now, deadline, first_run)
 
         if self.cfg.remote_delete:
@@ -193,6 +196,54 @@ class Puller:
         if first_run:
             store.meta_set(self.conn, initialized=now, last_rotate=now)
         return stats
+
+    def pull_acl(self) -> acl.AclStats | None:
+        """ACL-only poll between Unbound pulls, under the pull lock (``CLIENT_PULL_MINUTES``)."""
+        with pull_lock(self.cfg.lock_path):
+            return self._poll_acl()
+
+    def _poll_acl(self) -> acl.AclStats | None:
+        """Read new dnsmasq ACL lines; never fails the pull unless the Firewalla is unreachable."""
+        now = self._now()
+        try:
+            result = acl.poll(self.conn, self.remote, self.cfg, now)
+        except RemoteError as exc:
+            if exc.kind in CONNECTIVITY_KINDS:
+                raise
+            status = f"error: {str(exc)[:200]}"
+            if store.meta_get(self.conn, "acl_status") != status:
+                log.warning("client log unavailable: %s", exc)
+            store.meta_set(self.conn, acl_status=status, acl_last_try=now)
+            return None
+        store.meta_set(
+            self.conn,
+            acl_status="ok",
+            acl_last=now,
+            acl_last_try=now,
+            acl_last_rows=result.rows,
+            acl_last_errors=result.errors,
+        )
+        log.debug(
+            "client log: %d bytes, %d rows, %d errors", result.bytes, result.rows, result.errors
+        )
+        return result
+
+    def _with_clients(self, events: list[Event]) -> list[Event]:
+        """Replace dnsmasq's loopback client with the device from the ACL log."""
+        since = int(store.meta_get(self.conn, "acl_since", "0") or 0)
+        if not since:
+            return events
+        cache: dict[tuple[str, int], str] = {}
+        out = []
+        for ev in events:
+            if ev.client not in store.LOOPBACK_CLIENTS or ev.ts < since:
+                out.append(ev)  # a direct Unbound client, or older than client tracking
+                continue
+            key = (ev.domain, ev.ts)
+            if key not in cache:
+                cache[key] = store.resolve_client(self.conn, ev.domain, ev.ts)
+            out.append(replace(ev, client=cache[key]))
+        return out
 
     def _sample_qstats(self) -> None:
         """Store an ``unbound-control stats_noreset`` sample; never fails the pull itself."""
@@ -394,10 +445,11 @@ class Puller:
             else:
                 digest = self.remote.head_sha(fs.name, new_len)
             fs.head_sha = _encode_head(new_len, digest)
+        events = self._with_clients(result.events) if self.cfg.clients_enabled else result.events
         store.commit_chunk(
             self.conn,
             fs,
-            events=result.events,
+            events=events,
             attributor=self.attributor,
             source=self.cfg.source,
             now=self._now(),

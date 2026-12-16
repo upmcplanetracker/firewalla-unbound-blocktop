@@ -117,18 +117,19 @@ def wrap(text: str, width: int, indent: str = "") -> str:
 
 def collapse(
     rows: list[tuple[int, str, str, str, str]],
-) -> list[tuple[int, str, str, str, int]]:
-    """Collapse consecutive identical (domain, qtype) events into ``(…, count)``.
+) -> list[tuple[int, str, str, str, int, str]]:
+    """Collapse consecutive identical (domain, qtype, client) events into
+    ``(ts, domain, zone, qtype, count, client)``.
 
     Input is newest-first; the kept timestamp is the newest of each run.
     """
-    out: list[tuple[int, str, str, str, int]] = []
-    for ts, domain, zone, qtype, _client in rows:
-        if out and out[-1][1] == domain and out[-1][3] == qtype:
+    out: list[tuple[int, str, str, str, int, str]] = []
+    for ts, domain, zone, qtype, client in rows:
+        if out and out[-1][1] == domain and out[-1][3] == qtype and out[-1][5] == client:
             last = out[-1]
-            out[-1] = (last[0], last[1], last[2], last[3], last[4] + 1)
+            out[-1] = (last[0], last[1], last[2], last[3], last[4] + 1, client)
         else:
-            out.append((ts, domain, zone, qtype, 1))
+            out.append((ts, domain, zone, qtype, 1, client))
     return out
 
 
@@ -151,6 +152,10 @@ class Status:
     lists: str | None = None  # last blocklist indexing outcome
     lists_checked: int | None = None
     list_dup_zones: int = 0  # zones defined by more than one current list
+    acl: str | None = None  # last client-log poll outcome
+    acl_last: int | None = None  # last successful client-log poll
+    acl_gaps: int = 0
+    acl_last_gap: int | None = None
 
 
 class Reader:
@@ -208,6 +213,10 @@ class Reader:
             lists=meta.get("lists_status"),
             lists_checked=num("lists_checked"),
             list_dup_zones=num("list_dup_zones") or 0,
+            acl=meta.get("acl_status"),
+            acl_last=num("acl_last"),
+            acl_gaps=num("acl_gaps") or 0,
+            acl_last_gap=num("acl_last_gap"),
         )
 
     def windows(self) -> list[Window]:
@@ -323,6 +332,42 @@ class Reader:
         if conn is None:
             return since, []
         return since, store.newly_blocked(conn, since, self.cfg.top_n, substring=substring)
+
+    def top_clients(self, since: int, substring: str) -> list[tuple[str, int]]:
+        """Blocks per client in a window."""
+        conn = self.conn()
+        return store.top_clients(conn, since, self.cfg.top_n, substring=substring) if conn else []
+
+    def client_domains(self, client: str, since: int) -> list[tuple[str, int]]:
+        """Top domains for one client in a window."""
+        conn = self.conn()
+        return store.client_domains(conn, client, since, self.cfg.top_n) if conn else []
+
+    def domain_clients(self, domain: str) -> list[tuple[str, int]]:
+        """Clients blocked from one domain."""
+        conn = self.conn()
+        try:
+            return store.domain_clients(conn, domain, 8) if conn else []
+        except sqlite3.OperationalError:  # DB not migrated yet (daemon starting)
+            return []
+
+    def client_addresses(self) -> dict[str, tuple[str, str]]:
+        """Newest ``(ip4, ip6)`` per MAC."""
+        conn = self.conn()
+        try:
+            return store.client_addresses(conn) if conn else {}
+        except sqlite3.OperationalError:  # DB not migrated yet (daemon starting)
+            return {}
+
+    def client_total(self, client: str, since: int) -> int:
+        """Blocks for one client in a window."""
+        conn = self.conn()
+        return store.client_total(conn, client, since) if conn else 0
+
+    def client_coverage(self, since: int) -> tuple[int, int, int]:
+        """``(total, several, unknown)`` blocks since ``since``."""
+        conn = self.conn()
+        return store.client_coverage(conn, since) if conn else (0, 0, 0)
 
     def pulls(self) -> list[tuple[object, ...]]:
         """Recent pull history."""

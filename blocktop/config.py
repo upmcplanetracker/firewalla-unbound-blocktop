@@ -38,6 +38,9 @@ _SAFE_LOOKUP = re.compile(
     r"off|none|https?://[A-Za-z0-9.:\[\]-]+(/[A-Za-z0-9._~/?=&%+:,-]*)?\{domain\}[A-Za-z0-9._~/?=&%+:,-]*"
 )
 _SAFE_TOKEN = re.compile(r"[A-Za-z0-9._~+/=-]{0,512}")
+_MAC = re.compile(r"[0-9a-f]{2}(:[0-9a-f]{2}){5}")
+_CLIENT_NAME = re.compile(r"[A-Za-z0-9 ._'()-]{1,32}")
+DEFAULT_ACL_LOG = "/alog/dnsmasq-acl.log"
 
 
 class ConfigError(Exception):
@@ -117,8 +120,16 @@ class Config:
     web_public_url: str
     api_enabled: bool
     lookup_url: str
+    # Clients (dnsmasq ACL log)
+    clients_enabled: bool = False
+    client_pull_minutes: int = 10
+    acl_log: str = DEFAULT_ACL_LOG
+    # MAC (lower case, ":"-separated) -> display name
+    client_names: Mapping[str, str] = field(default_factory=dict, repr=False)
+    # (label, network) in order; the first network containing a client IP wins
+    client_networks: tuple[tuple[str, ipaddress.IPv4Network | ipaddress.IPv6Network], ...] = ()
     # Misc
-    log_level: str
+    log_level: str = "INFO"
     run_dir: Path = field(default=Path("/tmp/blocktop"))  # noqa: S108 - tmpfs in container
     # (name, shown value, "set" | "default" | "file") per variable read; startup summary only
     settings: tuple[tuple[str, str, str], ...] = field(default=(), repr=False, compare=False)
@@ -278,6 +289,63 @@ def _lookup(env: _Env) -> str:
     return "" if value in {"off", "none"} else value
 
 
+def normalise_mac(value: str) -> str | None:
+    """``AA-BB-…`` / ``aa:bb:…`` → ``aa:bb:cc:dd:ee:ff``, or ``None`` if it is not a MAC."""
+    mac = value.strip().lower().replace("-", ":")
+    return mac if _MAC.fullmatch(mac) else None
+
+
+def _entries(raw: str) -> list[str]:
+    """Split a comma- or newline-separated list, dropping blanks and ``#`` comment lines."""
+    out = []
+    for line in raw.splitlines():
+        if line.strip().startswith("#"):
+            continue
+        out += [part.strip() for part in line.split(",") if part.strip()]
+    return out
+
+
+def _client_names(env: _Env) -> dict[str, str]:
+    """``CLIENT_NAMES``: ``mac=name`` entries. Errors name the entry number, never its value."""
+    raw = env.raw("CLIENT_NAMES") or ""
+    env.note("CLIENT_NAMES", f"{len(_entries(raw))} entries", bool(raw))
+    names: dict[str, str] = {}
+    for i, entry in enumerate(_entries(raw), 1):
+        mac_s, sep, name = entry.partition("=")
+        mac, name = normalise_mac(mac_s), name.strip()
+        if not sep or mac is None:
+            env.errors.append(f"CLIENT_NAMES: entry {i}: expected mac=name with a valid MAC")
+        elif not _CLIENT_NAME.fullmatch(name):
+            env.errors.append(
+                f"CLIENT_NAMES: entry {i}: name must be 1-32 of A-Z a-z 0-9 space . _ ' ( ) -"
+            )
+        elif mac in names:
+            env.errors.append(f"CLIENT_NAMES: entry {i}: MAC listed twice")
+        else:
+            names[mac] = name
+    return names
+
+
+def _client_networks(
+    env: _Env,
+) -> tuple[tuple[str, ipaddress.IPv4Network | ipaddress.IPv6Network], ...]:
+    """``CLIENT_NETWORKS``: ``label=cidr`` entries, kept in order (first match wins)."""
+    raw = env.raw("CLIENT_NETWORKS") or ""
+    env.note("CLIENT_NETWORKS", raw or "(none)", bool(raw))
+    nets: list[tuple[str, ipaddress.IPv4Network | ipaddress.IPv6Network]] = []
+    for i, entry in enumerate(_entries(raw), 1):
+        label, sep, cidr = entry.partition("=")
+        label = label.strip()
+        if not sep or not _CLIENT_NAME.fullmatch(label):
+            env.errors.append(f"CLIENT_NETWORKS: entry {i}: expected label=cidr")
+            continue
+        try:
+            nets.append((label, ipaddress.ip_network(cidr.strip(), strict=False)))
+        except ValueError:
+            env.errors.append(f"CLIENT_NETWORKS: entry {i}: invalid network")
+    return tuple(nets)
+
+
 def load(env: Mapping[str, str] | None = None, *, require_ssh: bool = True) -> Config:
     """Build a :class:`Config` from ``env`` (defaults to ``os.environ``).
 
@@ -368,6 +436,12 @@ def load(env: Mapping[str, str] | None = None, *, require_ssh: bool = True) -> C
         web_public_url=e.str_("WEB_PUBLIC_URL", "", _SAFE_URL).rstrip("/"),
         api_enabled=e.bool_("API_ENABLED", True),
         lookup_url=_lookup(e),
+        clients_enabled=e.bool_("CLIENTS", False),
+        # Firewalla rotates the ACL log about every 10 min and keeps ~50 min: poll well inside it.
+        client_pull_minutes=e.int_("CLIENT_PULL_MINUTES", 10, 1, 20),
+        acl_log=e.str_("ACL_LOG", DEFAULT_ACL_LOG, _SAFE_REMOTE_PATH),
+        client_names=_client_names(e),
+        client_networks=_client_networks(e),
         log_level=e.str_("LOG_LEVEL", "INFO", choices=("DEBUG", "INFO", "WARNING", "ERROR")),
         run_dir=Path(e.str_("RUN_DIR", "/tmp/blocktop")),  # noqa: S108 - tmpfs in container
         settings=tuple((k, v, src) for k, (v, src) in e.seen.items()),

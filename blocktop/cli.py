@@ -6,6 +6,7 @@
 ``blocktop web``          serve the TUI over HTTP via textual-serve
 ``blocktop healthcheck``  exit 0 if the daemon heartbeat is fresh
 ``blocktop check-config`` validate the environment and exit
+``blocktop forget-clients`` delete every stored client (MACs, IPs, per-device counts)
 """
 
 from __future__ import annotations
@@ -206,6 +207,27 @@ def _check_config() -> int:
     return 0
 
 
+def _forget_clients() -> int:
+    cfg = _load(require_ssh=False)
+    from blocktop import store  # noqa: PLC0415
+
+    if not cfg.db_path.exists():
+        print("no database yet: nothing to forget")
+        return 0
+    conn = store.connect_rw(cfg.db_path)
+    try:
+        done = store.forget_clients(conn)
+    finally:
+        conn.close()
+    print(
+        f"forgot clients: {done['clients']} devices, {done['hits']} count rows, "
+        f"{done['live_events']} live events, {done['acl_events']} ACL rows"
+    )
+    if cfg.clients_enabled:
+        print("CLIENTS is still on: new blocks will get clients again")
+    return 0
+
+
 _COMMANDS = {
     "ui": _ui,
     "tui": _ui,
@@ -214,6 +236,7 @@ _COMMANDS = {
     "web": _web,
     "healthcheck": _healthcheck,
     "check-config": _check_config,
+    "forget-clients": _forget_clients,
 }
 
 
