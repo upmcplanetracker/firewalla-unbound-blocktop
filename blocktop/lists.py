@@ -138,7 +138,7 @@ class ListIndexer:
             if rf.size > self.max_bytes:
                 result.skipped.append(f"{rf.name} ({rf.size // 1048576} MB > LIST_MAX_MB)")
                 continue
-            if self._index_file(rf, now):
+            if self._index_file(rf, now, row):
                 result.indexed.append(rf.name)
             else:
                 result.skipped.append(f"{rf.name} (changed while reading)")
@@ -153,7 +153,7 @@ class ListIndexer:
                 store.rebuild_zone_owner(self.conn)
         return result
 
-    def _index_file(self, rf: RemoteListFile, now: int) -> bool:
+    def _index_file(self, rf: RemoteListFile, now: int, old: store.ListFileRow | None) -> bool:
         try:
             with self.tmp_path.open("wb") as fh:
                 self.remote.read_blocklist_file(rf.name, fh)
@@ -182,7 +182,14 @@ class ListIndexer:
                 batch=INSERT_BATCH,
             )
         if parsed.is_list:
-            log.info("indexed list %s (%s): %d zones", parsed.name, rf.name, len(parsed.zones))
+            zones = len(parsed.zones)
+            if old is None or old.removed or not old.is_list:
+                log.info("new list added: %s (%s): %d zones", parsed.name, rf.name, zones)
+            else:
+                delta = zones - old.zones
+                log.info(
+                    "list updated: %s (%s): %d zones (%+d)", parsed.name, rf.name, zones, delta
+                )
         return True
 
 
