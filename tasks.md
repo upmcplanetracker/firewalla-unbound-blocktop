@@ -12,3 +12,8 @@ Done: v1 (§12/§14), v1.1 (§15), v1.2 (§16). Current: plan.md §18. Branch: `
 - [x] docs: README, BLOCKLISTS.md, CONFIG, FIREWALLA, ARCHITECTURE, SECURITY, .env.example
 - [ ] PR → `main`
 - [ ] §17 RPZ: needs real `rpz: applied` sample lines
+
+## §19 wrap long names
+- [x] `wrap()` + row heights in Domains/TLDs/New
+- [x] help text, tests, ruff/mypy
+- [ ] PR → `main`

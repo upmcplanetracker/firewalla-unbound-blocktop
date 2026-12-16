@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import time
 from collections import Counter
@@ -95,9 +96,23 @@ def bar(n: int, peak: int, width: int = 12) -> str:
     return "█" * full + ("▏▎▍▌▋▊▉"[rem - 1] if rem else "")
 
 
-def truncate(text: str, width: int) -> str:
-    """Left-truncate long names (keeps the registrable end visible)."""
-    return text if len(text) <= width else "…" + text[-(width - 1) :]
+def wrap(text: str, width: int, indent: str = "") -> str:
+    """Wrap a long name onto several lines so none of it is hidden.
+
+    Breaks after ``.``, ``-`` or a space where possible, and inside a label only when the
+    label alone is wider than a line. Continuation lines start with ``indent``.
+    """
+    lines, line = [], ""
+    for part in re.findall(r"[^. -]*[. -]|[^. -]+", text):
+        if len(line) + len(part.rstrip()) > width and line.strip() not in ("", "▸", "▾"):
+            lines.append(line.rstrip())
+            line = indent
+        line += part
+        while len(line.rstrip()) > width:
+            lines.append(line[:width])
+            line = indent + line[width:]
+    lines.append(line.rstrip())
+    return "\n".join(lines)
 
 
 def collapse(

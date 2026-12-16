@@ -34,7 +34,7 @@ from blocktop.ui.data import (
     collapse,
     count_cell,
     fmt_local,
-    truncate,
+    wrap,
 )
 from blocktop.windows import human_span
 
@@ -210,7 +210,7 @@ class HelpScreen(ModalScreen[None]):
   ▸ / ▾      Site with subdomains, closed / open (Enter toggles, x all)
   +N         N more subdomains inside the site
   ├─ └─      Subdomain rows of an open site; (apex) = the site itself
-  …name      Name shortened to fit the column
+  Long names wrap onto the next line
   partial    Footer: less history than the window covers
 
 [b]Live window[/b]
@@ -651,16 +651,17 @@ class BlocktopApp(App[None]):
                 )
                 for rank, (name, n) in enumerate(rows, 1):
                     tag = tags.get(name, "")
-                    label = Text(
-                        truncate(name, max(8, name_width - len(tag) - 3) if tag else name_width)
-                    )
+                    label = Text(wrap(name, name_width))
                     if tag:
-                        label.append(f" · {tag}", style="dim cyan")
+                        last = label.plain.rsplit("\n", 1)[-1]
+                        sep = " · " if len(last) + len(tag) + 3 <= name_width else "\n"
+                        label.append(f"{sep}{tag}", style="dim cyan")
                     table.add_row(
                         rank,
                         label,
                         count_cell(n, None if prev is None else prev.get(name, 0)),
                         Text(bar(n, peak), style="red"),
+                        height=label.plain.count("\n") + 1,
                         key=f"d:{name}",
                     )
             self._bt_rows[w.key] = rows
@@ -694,11 +695,13 @@ class BlocktopApp(App[None]):
             opened = self._bt_is_open(g.site)
             mark = ("▾ " if opened else "▸ ") if kids else "  "
             extra = f"  +{len(kids)}" if kids and not opened else ""
+            title = wrap(f"{mark}{g.site}{extra}", name_width, "  ")
             table.add_row(
                 rank,
-                truncate(f"{mark}{g.site}{extra}", name_width),
+                title,
                 count_cell(g.total, None if prev is None else prev.get(g.site, 0)),
                 Text(bar(g.total, peak), style="red"),
+                height=title.count("\n") + 1,
                 key=f"s:{g.site}",
             )
             if not (opened and kids):
@@ -711,11 +714,14 @@ class BlocktopApp(App[None]):
             for idx, (dom, n) in enumerate(lines):
                 last = idx == len(lines) - 1 and not more
                 label = "(apex)" if dom == g.site else dom.removesuffix(f".{g.site}")
+                stem = "   " if last else "│  "
+                name = wrap(label, max(4, name_width - 3)).replace("\n", f"\n{stem}")
                 table.add_row(
                     "",
-                    Text(("└─ " if last else "├─ ") + label[: max(4, name_width - 3)], style="dim"),
+                    Text(("└─ " if last else "├─ ") + name, style="dim"),
                     f"{n:,}",
                     Text(bar(n, peak), style="dark_red"),
+                    height=name.count("\n") + 1,
                     key=f"d:{dom}",
                 )
             if more:
@@ -852,13 +858,15 @@ class BlocktopApp(App[None]):
         peak = rows[0][2] if rows else 0
         name_width = max(20, (self.size.width or 160) - 80)
         for rank, (domain, first, last, n) in enumerate(rows, 1):
+            name = wrap(domain, name_width)
             table.add_row(
                 rank,
-                truncate(domain, name_width),
+                name,
                 f"{fmt_local(first, cfg.tz, '%m-%d %H:%M')} ({ago(first, now)})",
                 f"{fmt_local(last, cfg.tz, '%m-%d %H:%M')} ({ago(last, now)})",
                 f"{n:,}",
                 Text(bar(n, peak), style="red"),
+                height=name.count("\n") + 1,
                 key=f"d:{domain}",
             )
         self._bt_rows = {"new": [(d, n) for d, _f, _l, n in rows]}

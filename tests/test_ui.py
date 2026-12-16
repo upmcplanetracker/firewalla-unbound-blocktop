@@ -9,7 +9,7 @@ from pathlib import Path
 
 from blocktop import store
 from blocktop.ui.app import BlocktopApp, LiveScreen, view_bar
-from blocktop.ui.data import Cooldown, bar, collapse, truncate
+from blocktop.ui.data import Cooldown, bar, collapse, wrap
 from tests.conftest import SAMPLE, block_line
 
 
@@ -29,10 +29,14 @@ def test_collapse_consecutive() -> None:
     ]
 
 
-def test_bar_and_truncate() -> None:
+def test_bar_and_wrap() -> None:
     assert bar(10, 10, width=4) == "████"
     assert bar(0, 10) == ""
-    assert truncate("very.long.tracker.example.com", 12) == "…example.com"
+    assert wrap("example.com", 20) == "example.com"
+    assert wrap("very.long.tracker.example.com", 12) == "very.long.\ntracker.\nexample.com"
+    assert wrap("▸ googlesyndication.com  +3", 22, "  ") == "▸ googlesyndication.\n  com  +3"
+    assert wrap("▸ googlesyndication.com", 19, "  ") == "▸ googlesyndication\n  .com"
+    assert wrap("a" * 25, 10) == "\n".join(["a" * 10, "a" * 10, "a" * 5])
 
 
 async def test_dashboard_smoke(make_env) -> None:  # type: ignore[no-untyped-def]
