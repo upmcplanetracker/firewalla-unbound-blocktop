@@ -278,3 +278,6 @@ Branch `fix/wrap-long-domains`. Left truncation (`…name`) hid the start of lon
 ## 20. v1.1.4: narrow screens
 Branch `fix/narrow-hide-bar`. Below `BAR_MIN_WIDTH` (90 columns) Domains / TLDs drop the bar so names get its space.
 - Also fixes layout using the pre-resize width (e.g. after rotating a phone): take it from the `Resize` event.
+
+## 21. Heartbeat log line
+Branch `feat/heartbeat-log`. Daemon logs time, next scheduled pull and minutes left every `HEARTBEAT_MINUTES` (default 15, 0 = off), in `TZ`. No line while a pull or its retries are running.

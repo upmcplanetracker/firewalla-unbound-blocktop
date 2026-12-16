@@ -24,6 +24,7 @@ All values are checked at startup. Bad config stops the container with exit code
 | Variable | Default | Notes |
 |---|---|---|
 | `PULL_INTERVAL_MINUTES` | `60` | Scheduled pull interval (5–1440) |
+| `HEARTBEAT_MINUTES` | `15` | How often the daemon logs the next scheduled pull and minutes left (`0` = off) |
 | `PULL_TIMEOUT_SECONDS` | `300` | Hard limit for one pull and for each SSH command |
 | `PULL_MAX_RETRIES` | `3` | Retries per scheduled pull. Auth and host-key failures are never retried |
 | `PULL_BACKOFF_BASE` | `5` | Retry wait is `base × 2^attempt` plus random jitter (seconds) |

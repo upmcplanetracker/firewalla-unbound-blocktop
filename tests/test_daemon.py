@@ -121,3 +121,25 @@ def test_schedule_advances(make_env) -> None:  # type: ignore[no-untyped-def]
     d.tick()
     assert d.next_pull == start + 3600
     assert store.meta_get(conn, "next_pull") == str(start + 3600)
+
+
+def test_heartbeat_logs_next_pull(make_env, caplog) -> None:  # type: ignore[no-untyped-def]
+    env = make_env(PULL_STARTUP_DELAY="3600")
+    d, _conn = make(env)
+    caplog.set_level("INFO", logger="blocktop.daemon")
+    d.tick()
+    assert "heartbeat" not in caplog.text
+    env.clock.now += 15 * 60
+    d.tick()
+    d.tick()  # once per interval
+    assert caplog.text.count("heartbeat:") == 1
+    assert "45 min left" in caplog.text
+
+
+def test_heartbeat_can_be_disabled(make_env, caplog) -> None:  # type: ignore[no-untyped-def]
+    env = make_env(PULL_STARTUP_DELAY="3600", HEARTBEAT_MINUTES="0")
+    d, _conn = make(env)
+    caplog.set_level("INFO", logger="blocktop.daemon")
+    env.clock.now += 1800
+    d.tick()
+    assert "heartbeat" not in caplog.text
