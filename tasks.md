@@ -37,3 +37,7 @@ Done: v1 (§12/§14), v1.1 (§15), v1.2 (§16). Current: plan.md §18. Branch: `
 - [x] `APT_REFRESH` cache bust, Trivy v0.77.0
 - [ ] PR → `main`
 - [ ] tag release; Trivy gate passes
+
+## §25 no lookup on TLDs
+- [x] `t:` row key, warning, help + CONFIG.md, test
+- [ ] PR → `main`

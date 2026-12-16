@@ -86,6 +86,7 @@ F=/home/pi/.firewalla/config/unbound_local/00-blocktop-allow.conf; L='    local-
 
 - **Every block is logged twice.** dnsmasq forwards each query to Unbound twice, giving two lines with different source ports in the same second. `DEDUP_SECONDS=1` counts them once.
 - **The client is always `127.0.0.1`.** Unbound only sees dnsmasq, so per-device stats aren't possible from this log. The Clients view is off in v1.
+- **VLANs look the same.** Every network's dnsmasq forwards to the same Unbound, so blocks from all VLANs (and the main LAN) show up together, all as `127.0.0.1`. Per-VLAN stats aren't possible from this log either.
 - **The bundled `unbound-control` needs `LD_LIBRARY_PATH`** to find its own `libhiredis`.
 - **Firewalla can restart Unbound on its own.** That's harmless: Unbound appends to the same file.
 - **Each line names the matching local-zone**, e.g. `rlcdn.com.` for `id.rlcdn.com.`. The drill-down shows it, and v2 will map it to a blocklist file.

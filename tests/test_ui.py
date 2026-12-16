@@ -383,3 +383,27 @@ async def test_live_follows_on_open(make_env) -> None:  # type: ignore[no-untype
         await pilot.press("escape")
         await pilot.pause()
         assert screen.following_until == 0
+
+
+async def test_lookup_off_in_tld_view(make_env) -> None:  # type: ignore[no-untyped-def]
+    env = make_env()
+    now = int(time.time())
+    env.append(block_line(now - 30, "ads.example.com") + "\n")
+    env.clock.now = now
+    env.puller(env.conn()).pull()
+    app = BlocktopApp(env.cfg)
+    looked: list[str] = []
+    notes: list[str] = []
+    async with app.run_test(size=(160, 40)) as pilot:
+        await pilot.pause()
+        app.action_lookup = looked.append  # type: ignore[method-assign]
+        app.notify = lambda message, **_: notes.append(str(message))  # type: ignore[method-assign,assignment]
+        app.query_one("#t-1h", DataTable).focus()
+        await pilot.press("o")  # Domains view: looks up the site
+        await pilot.press("3")
+        await pilot.pause()
+        app.query_one("#t-1h", DataTable).focus()
+        await pilot.press("o")  # TLDs view: no lookup for "com"
+        await pilot.pause()
+    assert looked == ["example.com"]  # grouped by site by default
+    assert notes == ["lookups work on sites and domains, not TLDs"]
