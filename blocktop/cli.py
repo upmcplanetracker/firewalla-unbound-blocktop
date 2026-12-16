@@ -24,6 +24,24 @@ from blocktop import config, startup
 HEALTH_MAX_AGE = 60
 _RESTART_BACKOFF_MAX = 60
 
+# textual-serve's page leaves the keyboard unfocused until the terminal is clicked. Focus
+# xterm's input once the app has drawn (``-first-byte`` is set by textual.js).
+_FOCUS_SCRIPT = """<script>
+new MutationObserver((_, observer) => {
+  const input = document.querySelector("#terminal .xterm-helper-textarea");
+  if (input && document.body.classList.contains("-first-byte")) {
+    input.focus();
+    observer.disconnect();
+  }
+}).observe(document.body, { subtree: true, childList: true, attributes: true });
+</script>
+"""
+
+
+def _with_focus_script(html: str) -> str:
+    """Add the autofocus script to the web UI's index page."""
+    return html.replace("</body>", f"{_FOCUS_SCRIPT}</body>", 1)
+
 
 class _ZoneFormatter(logging.Formatter):
     """Log timestamps in ``TZ``, ISO 8601 with the UTC offset."""
@@ -131,6 +149,7 @@ def _web() -> int:
     cfg = _load(require_ssh=False)
     _logging(cfg.log_level, cfg.tz)
     log = logging.getLogger("blocktop.web")
+    from aiohttp import web  # noqa: PLC0415
     from textual_serve.server import Server  # noqa: PLC0415
 
     hosts, skipped = startup.usable_hosts(cfg)
@@ -155,7 +174,10 @@ def _web() -> int:
             if not cfg.web_public_url:
                 proto = request.headers.get("X-Forwarded-Proto", request.scheme)
                 self.public_url = f"{'https' if proto == 'https' else 'http'}://{request.host}"
-            return await super().handle_index(request)
+            response = await super().handle_index(request)
+            if isinstance(response, web.Response) and response.text:
+                response.text = _with_focus_script(response.text)
+            return response
 
     server = _Serve(
         f"{sys.executable} -m blocktop ui",
