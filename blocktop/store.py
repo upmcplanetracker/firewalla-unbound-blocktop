@@ -21,7 +21,7 @@ from blocktop.attribute import Attributor
 from blocktop.parse import Event
 from blocktop.sites import site_of
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 LIVE_KEEP_SECONDS = 24 * 3600
 ACL_KEEP_SECONDS = 3 * 3600  # raw dnsmasq ACL rows: only needed until the blocks are joined
 ACL_MATCH_SECONDS = 1  # an ACL line and its Unbound block line share the epoch second
@@ -158,7 +158,10 @@ CREATE TABLE IF NOT EXISTS clients(
     ip4        TEXT    NOT NULL DEFAULT '',
     ip6        TEXT    NOT NULL DEFAULT '',
     first_seen INTEGER NOT NULL,
-    last_seen  INTEGER NOT NULL
+    last_seen  INTEGER NOT NULL,
+    fw_name    TEXT    NOT NULL DEFAULT '',  -- name set in the Firewalla app (v5)
+    lan_name   TEXT    NOT NULL DEFAULT '',  -- Firewalla's <host>.<suffix> name (v5)
+    dhcp_name  TEXT    NOT NULL DEFAULT ''   -- hostname the device sent over DHCP (v5)
 ) WITHOUT ROWID;
 -- v2 notifications hook: unused in v1
 CREATE TABLE IF NOT EXISTS alerts_sent(key TEXT PRIMARY KEY, last_sent_utc INTEGER NOT NULL);
@@ -211,6 +214,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
     ``domains`` is backfilled once from ``hits`` so the Newly blocked view has a baseline.
     v3 adds ``domains.zone`` (backfilled from ``hits``) and the blocklist tables.
     v4 adds ``acl_events`` and ``clients`` (created by the schema script, nothing to backfill).
+    v5 adds the Firewalla name columns to ``clients`` (filled by the next ACL poll).
     """
     row = conn.execute("SELECT v FROM meta WHERE k='schema_version'").fetchone()
     version = int(row[0]) if row else 0
@@ -222,6 +226,11 @@ def _migrate(conn: sqlite3.Connection) -> None:
                 "INSERT OR IGNORE INTO domains(domain, first_seen, last_seen)"
                 " SELECT domain, MIN(bucket), MAX(bucket) FROM hits GROUP BY domain"
             )
+        if version and version < 5:
+            cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(clients)")}
+            for col in ("fw_name", "lan_name", "dhcp_name"):
+                if col not in cols:
+                    conn.execute(f"ALTER TABLE clients ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
         if version and version < 3:
             cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(domains)")}
             if "zone" not in cols:
@@ -1143,3 +1152,40 @@ def client_total(conn: sqlite3.Connection, client: str, since: int) -> int:
         "SELECT COALESCE(SUM(n), 0) FROM hits WHERE client=? AND bucket >= ?", (client, since)
     ).fetchone()
     return int(row[0])
+
+
+class ClientNames(NamedTuple):
+    """Names Firewalla knows for one MAC (``''`` where it has none)."""
+
+    fw_name: str
+    lan_name: str
+    dhcp_name: str
+
+
+def client_macs(conn: sqlite3.Connection) -> list[str]:
+    """Every MAC in ``clients`` (the devices to look up names for)."""
+    return [str(m) for (m,) in conn.execute("SELECT mac FROM clients ORDER BY mac")]
+
+
+def set_client_names(conn: sqlite3.Connection, names: Mapping[str, ClientNames]) -> int:
+    """Replace the Firewalla names of the given MACs; returns how many changed."""
+    with transaction(conn):
+        return sum(
+            conn.execute(
+                "UPDATE clients SET fw_name=?, lan_name=?, dhcp_name=? WHERE mac=?"
+                " AND (fw_name, lan_name, dhcp_name) IS NOT (?, ?, ?)",
+                (*n, mac, *n),
+            ).rowcount
+            for mac, n in names.items()
+        )
+
+
+def client_names(conn: sqlite3.Connection) -> dict[str, ClientNames]:
+    """Firewalla names per MAC (only MACs with at least one)."""
+    return {
+        str(m): ClientNames(str(a), str(b), str(c))
+        for m, a, b, c in conn.execute(
+            "SELECT mac, fw_name, lan_name, dhcp_name FROM clients"
+            " WHERE fw_name != '' OR lan_name != '' OR dhcp_name != ''"
+        )
+    }

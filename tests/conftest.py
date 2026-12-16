@@ -135,6 +135,44 @@ def _write_fake_unbound(unbound_dir: Path, fw_dir: Path, name: str) -> None:
     ctl.chmod(ctl.stat().st_mode | stat.S_IXUSR)
 
 
+FAKE_REDIS = r"""#!/usr/bin/env python3
+# redis-cli stand-in: answers HMGET/GET read from stdin out of $FAKE_REDIS_DB (JSON).
+import json, os, sys
+db = json.load(open(os.environ["FAKE_REDIS_DB"]))
+for line in sys.stdin.read().splitlines():
+    cmd, key, *fields = line.split()
+    if cmd == "HMGET":
+        for f in fields:
+            print(db.get("hashes", {}).get(key, {}).get(f, ""))
+    elif cmd == "GET":
+        print(db.get("keys", {}).get(key, ""))
+"""
+
+
+@pytest.fixture
+def fake_redis(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[..., Path]:
+    """Put a fake ``redis-cli`` on PATH; ``fake_redis({MAC: {field: value}}, suffix)``."""
+    import json  # noqa: PLC0415
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    cli = bin_dir / "redis-cli"
+    cli.write_text(FAKE_REDIS)
+    cli.chmod(0o755)
+    db = tmp_path / "redis.json"
+    monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
+    monkeypatch.setenv("FAKE_REDIS_DB", str(db))
+
+    def set_db(hosts: dict[str, dict[str, str]], suffix: str = "") -> Path:
+        keys = {"local:domain:suffix": suffix} if suffix else {}
+        hashes = {f"host:mac:{mac.upper()}": fields for mac, fields in hosts.items()}
+        db.write_text(json.dumps({"hashes": hashes, "keys": keys}))
+        return db
+
+    set_db({})
+    return set_db
+
+
 @pytest.fixture
 def make_env(tmp_path: Path) -> Callable[..., Env]:
     """Factory: ``make_env(DAYS_KEEP_DATA="20", ...)``."""

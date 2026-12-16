@@ -372,3 +372,11 @@ CONFIG.md (new vars, the cache-hit note: "counts blocks that reached Unbound, no
 
 ## 27. One set of on/off words everywhere
 Branch `feat/flexible-booleans`. Every on/off setting accepts `on/off`, `true/false`, `yes/no`, `y/n`, `1/0`, `enable(d)/disable(d)`, any case (`config.TRUE_WORDS` / `FALSE_WORDS`). The off words also turn off `LOOKUP_URL` and the "0 = off" numbers (`HEARTBEAT_MINUTES`, `DEDUP_SECONDS`). The error lists the spellings, never the value.
+
+## 28. Device names from Firewalla
+Branch `feat/firewalla-names`. Verified on the Gold Plus (2026-12-16): Redis `host:mac:<UPPER MAC>`; `name` = the name set in the app (differs from `dhcpName` exactly for renamed devices); `localDomain` = host part of Firewalla's `.lan` name; `bname`/`bonjourName`/`detect` come from Bonjour and are wrong for pihole1 ("Generic PCL Laser Printer") → never used.
+- `CLIENT_NAMES_FIREWALLA` (default **on**): one read-only `redis-cli` per 200 MACs with every ACL read (`HMGET … name userLocalDomain localDomain dhcpName dnsmasq.dhcp.leaseName`, `GET local:domain:suffix`, suffix falls back to `lan`). Renames show up within `CLIENT_PULL_MINUTES`.
+- Order: `CLIENT_NAMES` › app name › `<host>.lan` › DHCP name › MAC. Picked at display time.
+- Names are network data: control characters stripped, 64 chars max, plain text only; only validated MACs/IPs go into click actions.
+- UI: names wrap (Clients view, Live); client screen lists every name, MAC, IPv4/IPv6, network; client names in the domain drill-down are clickable.
+- Schema v5 (three columns on `clients`), version 1.3.0.

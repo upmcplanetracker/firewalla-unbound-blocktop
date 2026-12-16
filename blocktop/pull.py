@@ -29,7 +29,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from blocktop import acl, store
+from blocktop import acl, clients, store
 from blocktop.allow import parse_allow_file
 from blocktop.attribute import Attributor
 from blocktop.config import Config
@@ -45,6 +45,7 @@ HEAD_BYTES = 256
 # breaker) even when they surface in the optional stats sample.
 CONNECTIVITY_KINDS = frozenset({"hostkey", "auth", "network", "timeout", "exec"})
 MAX_ERROR_SAMPLES_LOGGED = 5
+NAMES_BATCH = 200  # MACs per redis-cli call (keeps the remote command line short)
 
 
 class PullBusyError(Exception):
@@ -226,7 +227,34 @@ class Puller:
         log.debug(
             "client log: %d bytes, %d rows, %d errors", result.bytes, result.rows, result.errors
         )
+        if self.cfg.client_names_firewalla:
+            self._refresh_names()
         return result
+
+    def _refresh_names(self) -> None:
+        """Re-read every known device's names from Firewalla's Redis (renames in the app show
+        up within one ACL poll). Never fails the pull unless the Firewalla is unreachable."""
+        now = self._now()
+        macs = store.client_macs(self.conn)
+        found: dict[str, store.ClientNames] = {}
+        try:
+            for i in range(0, len(macs), NAMES_BATCH):
+                batch = macs[i : i + NAMES_BATCH]
+                suffix, fields = self.remote.firewalla_names([m.upper() for m in batch])
+                for mac in batch:
+                    found[mac] = clients.from_firewalla(fields[mac.upper()], suffix)
+        except RemoteError as exc:
+            if exc.kind in CONNECTIVITY_KINDS:
+                raise
+            status = f"error: {str(exc)[:200]}"
+            if store.meta_get(self.conn, "names_status") != status:
+                log.warning("Firewalla device names unavailable: %s", exc)
+            store.meta_set(self.conn, names_status=status)
+            return
+        changed = store.set_client_names(self.conn, found)
+        if changed:
+            log.info("Firewalla device names: %d changed", changed)
+        store.meta_set(self.conn, names_status="ok", names_checked=now)
 
     def _with_clients(self, events: list[Event]) -> list[Event]:
         """Replace dnsmasq's loopback client with the device from the ACL log."""

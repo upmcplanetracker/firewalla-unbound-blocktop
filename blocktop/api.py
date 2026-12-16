@@ -21,8 +21,9 @@ DEFAULT_TOP = 5
 
 def _clients(reader: Reader, since: int, top: int) -> list[dict[str, Any]]:
     """Top clients for a window (``CLIENTS=on``). Names come from config, never the request."""
+    names = reader.client_names()
     return [
-        {"client": c, "name": clients.label(reader.cfg, c), "count": n}
+        {"client": c, "name": clients.label(reader.cfg, c, names), "count": n}
         for c, n in reader.top_clients(since, "")[:top]
     ]
 

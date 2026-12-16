@@ -55,8 +55,14 @@ Done: v1 (§12/§14), v1.1 (§15), v1.2 (§16). Current: plan.md §18. Branch: `
 - [x] docs: CONFIG, FIREWALLA, ARCHITECTURE, README, SECURITY, .env.example
 - [ ] manual check on box (LAN + WireGuard client)
 - [ ] PR → `main`
-- [ ] later: automatic names from Firewalla (verify on box first)
+- [x] later: automatic names from Firewalla → §28
 
 ## §27 on/off words
 - [x] `TRUE_WORDS`/`FALSE_WORDS`, `int_(zero_is_off=)`, `LOOKUP_URL`, tests, CONFIG.md
+- [ ] PR → `main`
+
+## §28 Firewalla device names
+- [x] remote `firewalla_names` (read-only), refresh with every ACL read, schema v5
+- [x] name order, cleaning, `.lan` suffix; UI wrap, client screen, clickable drill names; Health; API
+- [x] tests (fake redis-cli) + ruff/mypy, docs
 - [ ] PR → `main`
