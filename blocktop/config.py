@@ -33,11 +33,16 @@ _SAFE_USER = re.compile(r"^[a-z_][a-z0-9_-]*$")
 _SAFE_LABEL = re.compile(r"^[A-Za-z0-9 ._'()-]{0,32}$")
 _SAFE_SOURCE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 _SAFE_GLOB = re.compile(r"[A-Za-z0-9*?._-]{1,64}")
-# http(s) URL template containing {domain}; "off" (or "none") disables lookups.
+# http(s) URL template containing {domain}; an off word (see FALSE_WORDS) or "none" disables.
 _SAFE_LOOKUP = re.compile(
-    r"off|none|https?://[A-Za-z0-9.:\[\]-]+(/[A-Za-z0-9._~/?=&%+:,-]*)?\{domain\}[A-Za-z0-9._~/?=&%+:,-]*"
+    r"https?://[A-Za-z0-9.:\[\]-]+(/[A-Za-z0-9._~/?=&%+:,-]*)?\{domain\}[A-Za-z0-9._~/?=&%+:,-]*"
 )
 _SAFE_TOKEN = re.compile(r"[A-Za-z0-9._~+/=-]{0,512}")
+# Accepted spellings for every on/off setting (case-insensitive). The same "off" words also
+# turn off LOOKUP_URL and the "0 = off" numbers (HEARTBEAT_MINUTES, DEDUP_SECONDS).
+TRUE_WORDS = frozenset({"1", "true", "yes", "y", "on", "enable", "enabled"})
+FALSE_WORDS = frozenset({"0", "false", "no", "n", "off", "disable", "disabled"})
+_BOOL_HINT = "must be on or off (also true/false, yes/no, 1/0, enable/disable)"
 _MAC = re.compile(r"[0-9a-f]{2}(:[0-9a-f]{2}){5}")
 _CLIENT_NAME = re.compile(r"[A-Za-z0-9 ._'()-]{1,32}")
 DEFAULT_ACL_LOG = "/alog/dnsmasq-acl.log"
@@ -206,12 +211,15 @@ class _Env:
             self.errors.append(f"{name}: must be one of {', '.join(choices)}")
         return value
 
-    def int_(self, name: str, default: int, lo: int, hi: int) -> int:
+    def int_(self, name: str, default: int, lo: int, hi: int, *, zero_is_off: bool = False) -> int:
+        """Integer in ``[lo, hi]``. With ``zero_is_off``, any off word (``off`` …) means 0."""
         value = self.raw(name)
         if value is None or value == "":
             self.note(name, default, False)
             return default
         self.note(name, value, True)
+        if zero_is_off and value.lower() in FALSE_WORDS:
+            return 0
         try:
             parsed = int(value)
         except ValueError:
@@ -243,11 +251,11 @@ class _Env:
             return default
         self.note(name, value, True)
         lowered = value.lower()
-        if lowered in {"1", "true", "yes", "on"}:
+        if lowered in TRUE_WORDS:
             return True
-        if lowered in {"0", "false", "no", "off"}:
+        if lowered in FALSE_WORDS:
             return False
-        self.errors.append(f"{name}: must be true or false")
+        self.errors.append(f"{name}: {_BOOL_HINT}")
         return default
 
     def readable_file(self, name: str, default: str | None = None) -> Path:
@@ -284,9 +292,13 @@ def _parse_bind(env: _Env) -> tuple[str, tuple[str, ...], int]:
 
 
 def _lookup(env: _Env) -> str:
-    """``LOOKUP_URL`` template, or ``""`` when set to ``off``/``none``."""
-    value = env.str_("LOOKUP_URL", DEFAULT_LOOKUP_URL, _SAFE_LOOKUP)
-    return "" if value in {"off", "none"} else value
+    """``LOOKUP_URL`` template, or ``""`` for an off word (``off``, ``false`` …) or ``none``."""
+    value = env.str_("LOOKUP_URL", DEFAULT_LOOKUP_URL)
+    if value.lower() in FALSE_WORDS | {"none"}:
+        return ""
+    if not _SAFE_LOOKUP.fullmatch(value):
+        env.errors.append("LOOKUP_URL: invalid format")
+    return value
 
 
 def normalise_mac(value: str) -> str | None:
@@ -391,7 +403,7 @@ def load(env: Mapping[str, str] | None = None, *, require_ssh: bool = True) -> C
         ).rstrip("/"),
         source=e.str_("SOURCE_NAME", "firewalla", _SAFE_SOURCE),
         pull_interval_minutes=e.int_("PULL_INTERVAL_MINUTES", 60, 5, 1440),
-        heartbeat_minutes=e.int_("HEARTBEAT_MINUTES", 15, 0, 1440),
+        heartbeat_minutes=e.int_("HEARTBEAT_MINUTES", 15, 0, 1440, zero_is_off=True),
         pull_timeout_seconds=e.int_("PULL_TIMEOUT_SECONDS", 300, 10, 3600),
         pull_max_retries=e.int_("PULL_MAX_RETRIES", 3, 0, 10),
         pull_backoff_base=e.float_("PULL_BACKOFF_BASE", 5.0, 0.0, 300.0),
@@ -421,7 +433,7 @@ def load(env: Mapping[str, str] | None = None, *, require_ssh: bool = True) -> C
         min_free_mb=e.int_("MIN_FREE_MB", 500, 0, 1_000_000),
         backfill_on_first_run=e.bool_("BACKFILL_ON_FIRST_RUN", True),
         block_actions=block_actions,
-        dedup_seconds=e.int_("DEDUP_SECONDS", 1, 0, 60),
+        dedup_seconds=e.int_("DEDUP_SECONDS", 1, 0, 60, zero_is_off=True),
         live_window_minutes=e.int_("LIVE_WINDOW_MINUTES", 5, 1, 60),
         live_poll_seconds=e.int_("LIVE_POLL_SECONDS", 10, 5, 300),
         live_follow_max_minutes=e.int_("LIVE_FOLLOW_MAX_MINUTES", 15, 1, 120),

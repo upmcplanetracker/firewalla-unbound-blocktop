@@ -94,3 +94,35 @@ def test_web_bind_families(tmp_path: Path, bind: str, hosts: tuple[str, ...], po
 def test_web_bind_rejects(tmp_path: Path, bind: str) -> None:
     with pytest.raises(ConfigError, match="WEB_BIND"):
         load({**base(tmp_path), "WEB_BIND": bind})
+
+
+@pytest.mark.parametrize("word", ["on", "ON", "true", "True", "yes", "y", "1", "enable", "Enabled"])
+def test_on_words(tmp_path: Path, word: str) -> None:
+    cfg = load({**base(tmp_path), "WEB_ENABLED": word, "CLIENTS": word})
+    assert cfg.web_enabled and cfg.clients_enabled
+
+
+@pytest.mark.parametrize("word", ["off", "OFF", "false", "no", "n", "0", "disable", "Disabled"])
+def test_off_words(tmp_path: Path, word: str) -> None:
+    cfg = load(
+        {
+            **base(tmp_path),
+            "LISTS_ENABLED": word,
+            "REMOTE_DELETE": word,
+            "LOOKUP_URL": word,
+            "HEARTBEAT_MINUTES": word,
+            "DEDUP_SECONDS": word,
+        }
+    )
+    assert not cfg.lists_enabled and not cfg.remote_delete
+    assert cfg.lookup_url == ""
+    assert cfg.heartbeat_minutes == 0 and cfg.dedup_seconds == 0
+
+
+def test_bad_on_off_lists_the_spellings(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError) as exc:
+        load({**base(tmp_path), "WEB_ENABLED": "maybe", "HEARTBEAT_MINUTES": "on"})
+    text = str(exc.value)
+    assert "WEB_ENABLED: must be on or off (also true/false" in text
+    assert "HEARTBEAT_MINUTES: must be an integer" in text  # "on" has no number to mean
+    assert "maybe" not in text

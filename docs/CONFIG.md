@@ -2,6 +2,8 @@
 
 Everything is set with environment variables (`.env` for compose, `~/.config/blocktop/blocktop.env` for the Quadlet). Any variable can instead be given as `<NAME>_FILE=/path`, in which case the file's contents are used. That keeps values out of `inspect` output.
 
+On/off settings accept `on`/`off`, `true`/`false`, `yes`/`no`, `y`/`n`, `1`/`0` and `enable`/`disable` (`enabled`/`disabled`), in any case. The same off words also turn off `LOOKUP_URL`, `HEARTBEAT_MINUTES` and `DEDUP_SECONDS`.
+
 All values are checked at startup. Bad config stops the container with exit code 2 and a list of every problem; values are never printed. Run `blocktop check-config` to test a config without starting anything.
 
 ## Firewalla / SSH
@@ -25,7 +27,7 @@ All values are checked at startup. Bad config stops the container with exit code
 | Variable | Default | Notes |
 |---|---|---|
 | `PULL_INTERVAL_MINUTES` | `60` | Scheduled pull interval (5–1440) |
-| `HEARTBEAT_MINUTES` | `15` | How often the daemon logs the next scheduled pull and minutes left; skipped within a minute of a pull (`0` = off). With `CLIENTS=on` the same line also says when the client log was last read, its status, and when the next read is due |
+| `HEARTBEAT_MINUTES` | `15` | How often the daemon logs the next scheduled pull and minutes left; skipped within a minute of a pull (`0` or `off` = off). With `CLIENTS=on` the same line also says when the client log was last read, its status, and when the next read is due |
 | `PULL_TIMEOUT_SECONDS` | `300` | Hard limit for one pull and for each SSH command |
 | `PULL_MAX_RETRIES` | `3` | Retries per scheduled pull. Auth and host-key failures are never retried |
 | `PULL_BACKOFF_BASE` | `5` | Retry wait is `base × 2^attempt` plus random jitter (seconds) |
@@ -115,7 +117,7 @@ Conditions: `stale`, `breaker` (circuit breaker open), `rotation` (checksum mism
 
 | Variable | Default | Notes |
 |---|---|---|
-| `DEDUP_SECONDS` | `1` | Firewalla's dnsmasq sends each query to Unbound twice, so every block is logged twice. Repeats of the same name and type within this many seconds count once. `0` turns this off |
+| `DEDUP_SECONDS` | `1` | Firewalla's dnsmasq sends each query to Unbound twice, so every block is logged twice. Repeats of the same name and type within this many seconds count once. `0` or `off` turns this off |
 | `BLOCK_ACTIONS` | `always_null,always_nxdomain,always_refuse,always_deny,refuse,deny,inform_deny` | Which local-zone actions count as a block. Others, such as `redirect` for split DNS, are ignored |
 
 ## Live window
@@ -132,7 +134,7 @@ Conditions: `stale`, `breaker` (circuit breaker open), `rotation` (checksum mism
 |---|---|---|
 | `TZ` | `UTC` | Time zone for display and log timestamps. Storage is always UTC |
 | `TOP_N` | `20` | |
-| `LOOKUP_URL` | `https://www.talosintelligence.com/reputation_center/lookup?search={domain}` | Reputation lookup for `o` and the drill-down links. Any `http(s)` URL with `{domain}`, e.g. `https://www.virustotal.com/gui/domain/{domain}`; `off` disables |
+| `LOOKUP_URL` | `https://www.talosintelligence.com/reputation_center/lookup?search={domain}` | Reputation lookup for `o` and the drill-down links. Any `http(s)` URL with `{domain}`, e.g. `https://www.virustotal.com/gui/domain/{domain}`; `off` (or any off word, or `none`) disables |
 | `NEW_WINDOW_HOURS` | `24` | New view: domains first blocked within this many hours (1–168) |
 | `WEEK_MODE` | `rolling` | `calendar` = this week, starting Monday 00:00 local time |
 | `UI_REFRESH_SECONDS` | `5` | The UI only reads the database; it never contacts the Firewalla |

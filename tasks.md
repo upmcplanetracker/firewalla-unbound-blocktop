@@ -56,3 +56,7 @@ Done: v1 (§12/§14), v1.1 (§15), v1.2 (§16). Current: plan.md §18. Branch: `
 - [ ] manual check on box (LAN + WireGuard client)
 - [ ] PR → `main`
 - [ ] later: automatic names from Firewalla (verify on box first)
+
+## §27 on/off words
+- [x] `TRUE_WORDS`/`FALSE_WORDS`, `int_(zero_is_off=)`, `LOOKUP_URL`, tests, CONFIG.md
+- [ ] PR → `main`

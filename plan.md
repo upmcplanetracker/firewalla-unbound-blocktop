@@ -369,3 +369,6 @@ CONFIG.md (new vars, the cache-hit note: "counts blocks that reached Unbound, no
 - Blocks older than the first ACL line keep `127.0.0.1`, shown as "before client tracking".
 - A block whose Unbound client is not loopback (a device querying Unbound directly) keeps its IP.
 - Version 1.2.0, schema v4.
+
+## 27. One set of on/off words everywhere
+Branch `feat/flexible-booleans`. Every on/off setting accepts `on/off`, `true/false`, `yes/no`, `y/n`, `1/0`, `enable(d)/disable(d)`, any case (`config.TRUE_WORDS` / `FALSE_WORDS`). The off words also turn off `LOOKUP_URL` and the "0 = off" numbers (`HEARTBEAT_MINUTES`, `DEDUP_SECONDS`). The error lists the spellings, never the value.
