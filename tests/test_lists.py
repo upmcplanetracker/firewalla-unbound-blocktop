@@ -225,3 +225,16 @@ def test_zone_changes_follow_newest_block(make_env) -> None:  # type: ignore[no-
     conn = env.conn()
     env.puller(conn).pull()
     assert conn.execute("SELECT zone FROM domains").fetchone()[0] == "a.b.example"
+
+
+def test_list_log_says_added_then_updated(make_env, caplog) -> None:  # type: ignore[no-untyped-def]
+    env = make_env()
+    path = Path(env.cfg.list_dir) / "demo.conf"
+    path.write_text('local-zone: "a.example." always_null\n')
+    conn = env.conn()
+    caplog.set_level("INFO", logger="blocktop.lists")
+    env.puller(conn).pull()
+    assert "new list added: demo (demo.conf): 1 zones" in caplog.text
+    path.write_text('local-zone: "a.example." always_null\nlocal-zone: "b.example." always_null\n')
+    env.puller(conn).pull()
+    assert "list updated: demo (demo.conf): 2 zones (+1)" in caplog.text

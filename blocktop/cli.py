@@ -16,6 +16,8 @@ import subprocess
 import sys
 import threading
 import time
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 from blocktop import config, startup
 
@@ -23,14 +25,22 @@ HEALTH_MAX_AGE = 60
 _RESTART_BACKOFF_MAX = 60
 
 
-def _logging(level: str) -> None:
-    logging.Formatter.converter = time.gmtime
-    logging.basicConfig(
-        level=level,
-        format="%(asctime)sZ %(levelname)s %(name)s: %(message)s",
-        datefmt="%Y-%m-%dT%H:%M:%S",
-        stream=sys.stderr,
-    )
+class _ZoneFormatter(logging.Formatter):
+    """Log timestamps in ``TZ``, ISO 8601 with the UTC offset."""
+
+    def __init__(self, fmt: str, tz: ZoneInfo) -> None:
+        super().__init__(fmt)
+        self.tz = tz
+
+    def formatTime(self, record: logging.LogRecord, datefmt: str | None = None) -> str:
+        """``2026-12-16T05:15:01-05:00``."""
+        return datetime.fromtimestamp(record.created, self.tz).isoformat(timespec="seconds")
+
+
+def _logging(level: str, tz: ZoneInfo) -> None:
+    handler = logging.StreamHandler(sys.stderr)
+    handler.setFormatter(_ZoneFormatter("%(asctime)s %(levelname)s %(name)s: %(message)s", tz))
+    logging.basicConfig(level=level, handlers=[handler])
 
 
 def _load(require_ssh: bool) -> config.Config:
@@ -57,7 +67,7 @@ def _healthcheck() -> int:
 def _supervise() -> int:
     """Run the daemon (and web UI) as children; restart on crash; forward SIGTERM."""
     cfg = _load(require_ssh=True)
-    _logging(cfg.log_level)
+    _logging(cfg.log_level, cfg.tz)
     log = logging.getLogger("blocktop.supervise")
     if startup.report(cfg, log) is not None:
         return 2
@@ -111,7 +121,7 @@ def _ui() -> int:
 
 def _daemon() -> int:
     cfg = _load(require_ssh=True)
-    _logging(cfg.log_level)
+    _logging(cfg.log_level, cfg.tz)
     from blocktop.daemon import main as daemon_main  # noqa: PLC0415
 
     return daemon_main(cfg)
@@ -119,7 +129,7 @@ def _daemon() -> int:
 
 def _web() -> int:
     cfg = _load(require_ssh=False)
-    _logging(cfg.log_level)
+    _logging(cfg.log_level, cfg.tz)
     log = logging.getLogger("blocktop.web")
     from textual_serve.server import Server  # noqa: PLC0415
 
