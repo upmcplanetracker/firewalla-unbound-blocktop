@@ -7,9 +7,11 @@ import shutil
 import time
 from pathlib import Path
 
+import pytest
+
 from blocktop import store
-from blocktop.ui.app import BlocktopApp, LiveScreen, view_bar
-from blocktop.ui.data import Cooldown, bar, collapse, wrap
+from blocktop.ui.app import BlocktopApp, LiveScreen, header_text, view_bar
+from blocktop.ui.data import Cooldown, Reader, bar, collapse, wrap
 from tests.conftest import SAMPLE, block_line
 
 
@@ -316,3 +318,29 @@ async def test_symbol_legend_and_help(make_env) -> None:  # type: ignore[no-unty
         await pilot.press("question_mark")
         await pilot.pause()
         assert "Symbols" in app.screen.query_one("#help-body Static").render().plain
+
+
+async def test_github_link_only_when_it_fits(make_env, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    env = make_env()
+    app = BlocktopApp(env.cfg)
+    copied: list[str] = []
+    monkeypatch.setattr(app, "copy_to_clipboard", copied.append)
+    async with app.run_test(size=(160, 40)) as pilot:
+        await pilot.pause()
+        views = app.query_one("#views")
+        line = views.render_line(0).text
+        assert line.rstrip().endswith("upmcplanetracker github")
+        await pilot.click("#views", offset=(line.index("upmcplanetracker") + 2, 0))
+        await pilot.pause()
+        assert copied == ["https://github.com/upmcplanetracker"]
+        await pilot.resize_terminal(45, 40)
+        await pilot.pause()
+        assert "github" not in "".join(views.render_line(y).text for y in range(views.size.height))
+
+
+@pytest.mark.parametrize(("name", "shown"), [("Gold Plus", "Gold Plus"), ("", "Firewalla")])
+def test_header_shows_firewalla_name(make_env, name: str, shown: str) -> None:  # type: ignore[no-untyped-def]
+    env = make_env(FW_NAME=name)
+    env.conn()
+    text = header_text(Reader(env.cfg)).plain
+    assert f"{shown} (192.168.1.1)" in text

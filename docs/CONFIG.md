@@ -9,6 +9,7 @@ All values are checked at startup. Bad config stops the container with exit code
 | Variable | Default | Notes |
 |---|---|---|
 | `FW_HOST` | *(required)* | Firewalla LAN IP or hostname |
+| `FW_NAME` | `Firewalla` | Label shown in the header as `name (FW_HOST)`. Up to 32 of letters, digits, spaces and `. _ ' ( ) -` |
 | `FW_PORT` | `22` | |
 | `FW_USER` | `pi` | |
 | `FW_SSH_KEY` | `/run/secrets/fw_ssh_key` | Private key inside the container; must be mode 600 |

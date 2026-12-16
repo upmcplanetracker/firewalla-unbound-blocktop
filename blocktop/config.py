@@ -30,6 +30,7 @@ _SAFE_REMOTE_PATH = re.compile(r"^/[A-Za-z0-9._/-]+$")
 _SAFE_NAME = re.compile(r"^[A-Za-z0-9._-]+$")
 _SAFE_HOST = re.compile(r"^[A-Za-z0-9.:-]+$")
 _SAFE_USER = re.compile(r"^[a-z_][a-z0-9_-]*$")
+_SAFE_LABEL = re.compile(r"^[A-Za-z0-9 ._'()-]{0,32}$")
 _SAFE_SOURCE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 _SAFE_GLOB = re.compile(r"[A-Za-z0-9*?._-]{1,64}")
 # http(s) URL template containing {domain}; "off" (or "none") disables lookups.
@@ -53,6 +54,7 @@ class Config:
     fw_host: str
     fw_port: int
     fw_user: str
+    fw_name: str
     fw_ssh_key: Path
     fw_known_hosts: Path
     fw_log_dir: str
@@ -311,6 +313,7 @@ def load(env: Mapping[str, str] | None = None, *, require_ssh: bool = True) -> C
         fw_host=e.str_("FW_HOST", None if require_ssh else "unset", _SAFE_HOST),
         fw_port=e.int_("FW_PORT", 22, 1, 65535),
         fw_user=e.str_("FW_USER", "pi", _SAFE_USER),
+        fw_name=e.str_("FW_NAME", "Firewalla", _SAFE_LABEL),
         fw_ssh_key=ssh_key,
         fw_known_hosts=known_hosts,
         fw_log_dir=e.str_("FW_LOG_DIR", "/log/blocktop", _SAFE_REMOTE_PATH).rstrip("/"),

@@ -11,6 +11,7 @@ from typing import ClassVar, cast
 from zoneinfo import ZoneInfo
 
 from rich.cells import cell_len
+from rich.style import Style
 from rich.text import Text
 from textual import events, on
 from textual.app import App, ComposeResult
@@ -57,6 +58,16 @@ PCT_MIN_COVERAGE = 0.9  # show a window's block % only if stats cover this much 
 
 
 MAX_ALLOW_SHOWN = 12
+GITHUB_URL = "https://github.com/upmcplanetracker"
+GITHUB_LABEL = "upmcplanetracker github"
+
+
+def add_github_link(views: Text, width: int) -> None:
+    """Right-align the GitHub link on the view bar, only if it fits on the same line."""
+    pad = width - views.cell_len - cell_len(GITHUB_LABEL) - 1
+    if pad >= 2:  # narrower screens still have the link in the help (?)
+        views.append(" " * pad)
+        views.append(GITHUB_LABEL, style=Style(underline=True, meta={"@click": "app.github"}))
 
 
 def lookup_links(template: str, domain: str) -> Content:
@@ -158,6 +169,7 @@ def header_text(reader: Reader) -> Text:
     cfg, st, now = reader.cfg, reader.status(), reader.now()
     t = Text()
     t.append(" blocktop ", style="bold reverse")
+    t.append(f"  {cfg.fw_name} ({cfg.fw_host})  │", style="bold")
     t.append(f"  {fmt_local(now, cfg.tz, '%Y-%m-%d %H:%M:%S %Z')}")
     t.append("  │ last pull: ")
     if st.last_success:
@@ -218,7 +230,9 @@ class HelpScreen(ModalScreen[None]):
 [b]Live window[/b]
   f          Follow: pull every LIVE_POLL_SECONDS (auto-stops)
   /          Filter by domain
-  Esc        Back to dashboard"""
+  Esc        Back to dashboard
+
+[@click=app.github][u]upmcplanetracker github[/u][/]"""
 
     def compose(self) -> ComposeResult:
         """Help body."""
@@ -620,6 +634,7 @@ class BlocktopApp(App[None]):
             views.append("  PAUSED", style="bold yellow")
         if self.filter:
             views.append(f"  filter: {self.filter}", style="cyan")
+        add_github_link(views, self._bt_width or self.size.width)
         self.query_one("#views", Static).update(views)
         self.query_one("#legend", Static).display = self.view in {"domains", "tlds"}
         if self.view in {"domains", "tlds"}:
@@ -1038,6 +1053,14 @@ class BlocktopApp(App[None]):
         if url is None:
             self.notify("lookups are off (LOOKUP_URL) or the name is unusual", severity="warning")
             return
+        self._bt_open_link(url)
+
+    def action_github(self) -> None:
+        """Open the author's GitHub page."""
+        self._bt_open_link(GITHUB_URL)
+
+    def _bt_open_link(self, url: str) -> None:
+        """New browser tab in the web UI; copy and show the link in a terminal."""
         if self.is_web:
             self.open_url(url, new_tab=True)
             return
