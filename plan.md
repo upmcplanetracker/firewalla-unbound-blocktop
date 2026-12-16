@@ -287,3 +287,7 @@ Same branch. `DataTable` sizes auto columns when idle, so the first paint could 
 
 ## 23. Live follows on open
 Branch `fix/live-auto-follow`. `L` only showed what was already pulled until `f` was pressed. It now starts follow (same poll interval and auto-stop); `L` on the Live screen is a no-op.
+
+## 24. Release gate: stale apt layer, Trivy 0.77.0
+- Cause: `apt-get upgrade` layer restored from the GHA cache, so fixed `login.defs`/`passwd` (CVE-2026-150246) never installed.
+- Fix: `APT_REFRESH` build arg (per run) on both builds; Trivy pinned to v0.77.0.
