@@ -17,3 +17,7 @@ Done: v1 (§12/§14), v1.1 (§15), v1.2 (§16). Current: plan.md §18. Branch: `
 - [x] `wrap()` + row heights in Domains/TLDs/New
 - [x] help text, tests, ruff/mypy
 - [ ] PR → `main`
+
+## §20 narrow screens (v1.1.4)
+- [x] hide bar below 90 columns, test, version bump
+- [ ] PR → `main`

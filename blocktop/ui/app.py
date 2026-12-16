@@ -11,7 +11,7 @@ from typing import ClassVar, cast
 from zoneinfo import ZoneInfo
 
 from rich.text import Text
-from textual import on
+from textual import events, on
 from textual.app import App, ComposeResult
 from textual.binding import Binding, BindingType
 from textual.containers import Grid, Vertical, VerticalScroll
@@ -51,6 +51,7 @@ VIEWS = {
     "lists": "6 Lists",
 }
 NARROW = 120
+BAR_MIN_WIDTH = 90  # narrower terminals drop the Domains / TLDs bar to fit names
 PCT_MIN_COVERAGE = 0.9  # show a window's block % only if stats cover this much of it
 
 
@@ -489,6 +490,7 @@ class BlocktopApp(App[None]):
         self.cfg = cfg
         self.reader = Reader(cfg)
         self.view = "domains"
+        self._bt_width = 0  # from the last Resize event; ``self.size`` lags behind it
         self.paused = False
         self.filter = ""
         self._bt_rows: dict[str, list[tuple[str, int]]] = {}
@@ -558,13 +560,14 @@ class BlocktopApp(App[None]):
 
     def _bt_apply_layout(self) -> None:
         n = len(self.reader.windows())
-        width = self.size.width or 160
+        width = self._bt_width or self.size.width or 160
         per_row = n if width >= NARROW else (2 if width >= 70 else 1)
         grid = self.query_one("#tops", Grid)
         grid.styles.grid_size_columns = max(1, min(n, per_row))
 
-    def on_resize(self) -> None:
+    def on_resize(self, event: events.Resize) -> None:
         """Stack columns on narrow terminals."""
+        self._bt_width = event.size.width
         self._bt_apply_layout()
         self.refresh_data()
 
@@ -614,7 +617,9 @@ class BlocktopApp(App[None]):
         grid = self.query_one("#tops", Grid)
         cols = max(1, int(grid.styles.grid_size_columns or 1))
         # rank + count + 12-cell bar + cell padding + borders ≈ 31 columns of overhead
-        name_width = max(12, (self.size.width or 160) // cols - 31)
+        width = self._bt_width or self.size.width or 160
+        show_bar = width >= BAR_MIN_WIDTH
+        name_width = max(12, width // cols - (31 if show_bar else 19))
         tree = self.view == "domains" and self.grouped
         now = self.reader.now()
         self._bt_rows = {}
@@ -637,9 +642,11 @@ class BlocktopApp(App[None]):
             col.border_subtitle = w.footer
             table = self.query_one(f"#t-{w.key}", DataTable)
             cursor, cursor_key = table.cursor_row, self._bt_cursor_key(table)
-            table.clear()
+            # Rebuild the columns too: auto widths never shrink after a resize.
+            table.clear(columns=True)
+            table.add_columns("#", "Site / domain", "Count", *([""] if show_bar else []))
             if tree:
-                rows = self._bt_fill_tree(table, w.since, name_width, prev)
+                rows = self._bt_fill_tree(table, w.since, name_width, show_bar, prev)
             else:
                 kind = "domain" if self.view == "domains" else "tld"
                 rows = self.reader.top(w.since, kind, self.filter)
@@ -660,7 +667,7 @@ class BlocktopApp(App[None]):
                         rank,
                         label,
                         count_cell(n, None if prev is None else prev.get(name, 0)),
-                        Text(bar(n, peak), style="red"),
+                        *([Text(bar(n, peak), style="red")] if show_bar else []),
                         height=label.plain.count("\n") + 1,
                         key=f"d:{name}",
                     )
@@ -685,6 +692,7 @@ class BlocktopApp(App[None]):
         table: DataTable[object],
         since: int,
         name_width: int,
+        show_bar: bool,
         prev: Counter[str] | None = None,
     ) -> list[tuple[str, int]]:
         """Fill ``table`` with site rows (plus subdomain rows when open); return site totals."""
@@ -700,7 +708,7 @@ class BlocktopApp(App[None]):
                 rank,
                 title,
                 count_cell(g.total, None if prev is None else prev.get(g.site, 0)),
-                Text(bar(g.total, peak), style="red"),
+                *([Text(bar(g.total, peak), style="red")] if show_bar else []),
                 height=title.count("\n") + 1,
                 key=f"s:{g.site}",
             )
@@ -720,7 +728,7 @@ class BlocktopApp(App[None]):
                     "",
                     Text(("└─ " if last else "├─ ") + name, style="dim"),
                     f"{n:,}",
-                    Text(bar(n, peak), style="dark_red"),
+                    *([Text(bar(n, peak), style="dark_red")] if show_bar else []),
                     height=name.count("\n") + 1,
                     key=f"d:{dom}",
                 )
@@ -730,7 +738,7 @@ class BlocktopApp(App[None]):
                     "",
                     Text(f"└─ … {more} more", style="dim"),
                     f"{rest:,}",
-                    "",
+                    *([""] if show_bar else []),
                     key=f"m:{g.site}",
                 )
         return [(g.site, g.total) for g in groups]
@@ -856,7 +864,7 @@ class BlocktopApp(App[None]):
         cursor_key = self._bt_cursor_key(table)
         table.clear()
         peak = rows[0][2] if rows else 0
-        name_width = max(20, (self.size.width or 160) - 80)
+        name_width = max(20, (self._bt_width or self.size.width or 160) - 80)
         for rank, (domain, first, last, n) in enumerate(rows, 1):
             name = wrap(domain, name_width)
             table.add_row(
