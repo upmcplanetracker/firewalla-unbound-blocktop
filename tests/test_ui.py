@@ -39,6 +39,23 @@ def test_bar_and_wrap() -> None:
     assert wrap("a" * 25, 10) == "\n".join(["a" * 10, "a" * 10, "a" * 5])
 
 
+async def test_bar_hidden_on_narrow_terminals(make_env) -> None:  # type: ignore[no-untyped-def]
+    env = make_env(DAYS_KEEP_DATA="7")
+    now = int(time.time())
+    env.append(block_line(now - 30, "ads.example.com") + "\n")
+    env.clock.now = now
+    env.puller(env.conn()).pull()
+    app = BlocktopApp(env.cfg)
+    async with app.run_test(size=(160, 40)) as pilot:
+        await pilot.pause()
+        table = app.query_one("#t-1h")
+        assert len(table.columns) == 4
+        await pilot.resize_terminal(45, 40)
+        await pilot.pause()
+        assert len(table.columns) == 3
+        assert table.row_count == 1
+
+
 async def test_dashboard_smoke(make_env) -> None:  # type: ignore[no-untyped-def]
     env = make_env(DAYS_KEEP_DATA="20")
     now = int(time.time())

@@ -274,3 +274,7 @@ Branch `feat/list-attribution`. Compatible with firewalla-huge-blocklists `updat
 Branch `fix/wrap-long-domains`. Left truncation (`…name`) hid the start of long names with no way to read it in a narrow column.
 - `ui/data.wrap()` replaces `truncate()`; rows get an explicit `height`. Applies to Domains (site, subdomain, flat), TLDs and New.
 - Always on, no setting. Cost: fewer rows visible when names wrap.
+
+## 20. v1.1.4: narrow screens
+Branch `fix/narrow-hide-bar`. Below `BAR_MIN_WIDTH` (90 columns) Domains / TLDs drop the bar so names get its space.
+- Also fixes layout using the pre-resize width (e.g. after rotating a phone): take it from the `Resize` event.
