@@ -338,9 +338,9 @@ async def test_github_link_only_when_it_fits(make_env, monkeypatch) -> None:  # 
         assert "github" not in "".join(views.render_line(y).text for y in range(views.size.height))
 
 
-@pytest.mark.parametrize(("name", "shown"), [("Gold Plus", True), ("", False)])
-def test_header_shows_firewalla_name(make_env, name: str, shown: bool) -> None:  # type: ignore[no-untyped-def]
+@pytest.mark.parametrize(("name", "shown"), [("Gold Plus", "Gold Plus"), ("", "Firewalla")])
+def test_header_shows_firewalla_name(make_env, name: str, shown: str) -> None:  # type: ignore[no-untyped-def]
     env = make_env(FW_NAME=name)
     env.conn()
     text = header_text(Reader(env.cfg)).plain
-    assert ("Gold Plus (192.168.1.1)" in text) is shown
+    assert f"{shown} (192.168.1.1)" in text

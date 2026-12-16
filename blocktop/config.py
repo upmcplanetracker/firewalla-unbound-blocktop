@@ -313,7 +313,7 @@ def load(env: Mapping[str, str] | None = None, *, require_ssh: bool = True) -> C
         fw_host=e.str_("FW_HOST", None if require_ssh else "unset", _SAFE_HOST),
         fw_port=e.int_("FW_PORT", 22, 1, 65535),
         fw_user=e.str_("FW_USER", "pi", _SAFE_USER),
-        fw_name=e.str_("FW_NAME", "", _SAFE_LABEL),
+        fw_name=e.str_("FW_NAME", "Firewalla", _SAFE_LABEL),
         fw_ssh_key=ssh_key,
         fw_known_hosts=known_hosts,
         fw_log_dir=e.str_("FW_LOG_DIR", "/log/blocktop", _SAFE_REMOTE_PATH).rstrip("/"),
