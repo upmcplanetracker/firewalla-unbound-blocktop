@@ -169,6 +169,8 @@ def header_text(reader: Reader) -> Text:
     cfg, st, now = reader.cfg, reader.status(), reader.now()
     t = Text()
     t.append(" blocktop ", style="bold reverse")
+    if cfg.fw_name:
+        t.append(f"  {cfg.fw_name} ({cfg.fw_host})  │", style="bold")
     t.append(f"  {fmt_local(now, cfg.tz, '%Y-%m-%d %H:%M:%S %Z')}")
     t.append("  │ last pull: ")
     if st.last_success:

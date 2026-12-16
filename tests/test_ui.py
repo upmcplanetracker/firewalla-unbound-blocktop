@@ -7,9 +7,11 @@ import shutil
 import time
 from pathlib import Path
 
+import pytest
+
 from blocktop import store
-from blocktop.ui.app import BlocktopApp, LiveScreen, view_bar
-from blocktop.ui.data import Cooldown, bar, collapse, wrap
+from blocktop.ui.app import BlocktopApp, LiveScreen, header_text, view_bar
+from blocktop.ui.data import Cooldown, Reader, bar, collapse, wrap
 from tests.conftest import SAMPLE, block_line
 
 
@@ -334,3 +336,11 @@ async def test_github_link_only_when_it_fits(make_env, monkeypatch) -> None:  # 
         await pilot.resize_terminal(45, 40)
         await pilot.pause()
         assert "github" not in "".join(views.render_line(y).text for y in range(views.size.height))
+
+
+@pytest.mark.parametrize(("name", "shown"), [("Gold Plus", True), ("", False)])
+def test_header_shows_firewalla_name(make_env, name: str, shown: bool) -> None:  # type: ignore[no-untyped-def]
+    env = make_env(FW_NAME=name)
+    env.conn()
+    text = header_text(Reader(env.cfg)).plain
+    assert ("Gold Plus (192.168.1.1)" in text) is shown
