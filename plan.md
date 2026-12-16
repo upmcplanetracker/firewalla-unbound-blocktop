@@ -281,3 +281,6 @@ Branch `fix/narrow-hide-bar`. Below `BAR_MIN_WIDTH` (90 columns) Domains / TLDs 
 
 ## 21. Heartbeat log line
 Branch `feat/heartbeat-log`. Daemon logs time, next scheduled pull and minutes left every `HEARTBEAT_MINUTES` (default 15, 0 = off), in `TZ`. No line while a pull or its retries are running.
+
+## 22. First paint with header-width columns
+Same branch. `DataTable` sizes auto columns when idle, so the first paint could show names cut and no bar for seconds. `_Rows` sets explicit widths (Domains, TLDs, New).

@@ -56,6 +56,22 @@ async def test_bar_hidden_on_narrow_terminals(make_env) -> None:  # type: ignore
         assert table.row_count == 1
 
 
+async def test_columns_sized_before_first_idle(make_env) -> None:  # type: ignore[no-untyped-def]
+    env = make_env(DAYS_KEEP_DATA="7")
+    now = int(time.time())
+    env.append(block_line(now - 30, "ads.googlesyndication.com") + "\n")
+    env.clock.now = now
+    env.puller(env.conn()).pull()
+    app = BlocktopApp(env.cfg)
+    async with app.run_test(size=(160, 40)) as pilot:
+        await pilot.pause()
+        app.refresh_data()  # no await: nothing has had a chance to go idle
+        table = app.query_one("#t-1h")
+        widths = [c.get_render_width(table) - 2 * table.cell_padding for c in table.ordered_columns]
+        assert widths[1] > len("Site / domain")  # not just the header width
+        assert widths[3] == 12  # bar column visible
+
+
 async def test_dashboard_smoke(make_env) -> None:  # type: ignore[no-untyped-def]
     env = make_env(DAYS_KEEP_DATA="20")
     now = int(time.time())

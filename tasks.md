@@ -25,3 +25,6 @@ Done: v1 (§12/§14), v1.1 (§15), v1.2 (§16). Current: plan.md §18. Branch: `
 ## §21 heartbeat
 - [x] config, daemon, docs, tests
 - [ ] PR → `main`
+
+## §22 first paint
+- [x] explicit column widths, test
