@@ -210,7 +210,8 @@ class HelpScreen(ModalScreen[None]):
   e          Export current view (CSV + JSON)
   o          Look up the highlighted site/domain (LOOKUP_URL, default Cisco
              Talos): new browser tab in the web UI, link copied in a terminal.
-             The drill-down has a clickable link for each level
+             The drill-down has a clickable link for each level. Off in
+             the TLDs view (a TLD has no reputation)
   ?          This help
   q          Quit
 
@@ -715,7 +716,8 @@ class BlocktopApp(App[None]):
                         count_cell(n, None if prev is None else prev.get(name, 0)),
                         *([Text(bar(n, peak), style="red")] if show_bar else []),
                         height=label.plain.count("\n") + 1,
-                        key=f"d:{name}",
+                        # "t:" keeps TLD rows out of domain-only actions (o lookup).
+                        key=f"{'d' if kind == 'domain' else 't'}:{name}",
                     )
             buf.fill(table, "#", "Site / domain", "Count", *([""] if show_bar else []))
             self._bt_rows[w.key] = rows
@@ -1080,6 +1082,8 @@ class BlocktopApp(App[None]):
         kind, _, name = (key or "").partition(":")
         if kind in {"s", "d"} and name:
             self.action_lookup(name)
+        elif kind == "t":
+            self.notify("lookups work on sites and domains, not TLDs", severity="warning")
         else:
             self.notify("highlight a site or domain first", severity="warning")
 

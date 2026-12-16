@@ -291,3 +291,6 @@ Branch `fix/live-auto-follow`. `L` only showed what was already pulled until `f`
 ## 24. Release gate: stale apt layer, Trivy 0.77.0
 - Cause: `apt-get upgrade` layer restored from the GHA cache, so fixed `login.defs`/`passwd` (CVE-2026-150246) never installed.
 - Fix: `APT_REFRESH` build arg (per run) on both builds; Trivy pinned to v0.77.0.
+
+## 25. No lookup on TLD rows
+Branch `fix/no-lookup-on-tlds`. TLD rows reused the `d:` row key, so `o` sent a bare TLD (`com`) to `LOOKUP_URL`. TLD rows now use `t:`, and `o` there shows a warning instead.

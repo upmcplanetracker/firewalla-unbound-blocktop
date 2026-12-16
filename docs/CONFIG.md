@@ -121,7 +121,7 @@ Conditions: `stale`, `breaker` (circuit breaker open), `rotation` (checksum mism
 | Key | Action |
 |---|---|
 | `1` … `6` / `Tab` | Domains · Clients (off in v1) · TLDs · Health · New (first blocked in the last `NEW_WINDOW_HOURS`) · Lists (blocks per blocklist) |
-| `o` | Look up the highlighted site or domain (`LOOKUP_URL`, default Cisco Talos). Web UI: opens a new tab. Terminal: copies the link (OSC 52) and shows it, since the container has no browser |
+| `o` | Look up the highlighted site or domain (`LOOKUP_URL`, default Cisco Talos). Web UI: opens a new tab. Terminal: copies the link (OSC 52) and shows it, since the container has no browser. Off in the TLDs view |
 | Drill-down: links / `o` | One clickable lookup link per level (`a.b.nytimes.com` · `b.nytimes.com` · `nytimes.com`); `o` opens the full name |
 | `t` | Blocklist tag on each domain in the flat Domains view (`g`) |
 | `r` | Pull now; stays on the current view and refreshes when the pull finishes. Extra presses are ignored while it is pending (and for 5 s) |
