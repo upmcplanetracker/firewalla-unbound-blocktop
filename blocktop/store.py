@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import itertools
 import os
+import re
 import sqlite3
 from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping, Sequence
@@ -21,7 +22,7 @@ from blocktop.attribute import Attributor
 from blocktop.parse import Event
 from blocktop.sites import site_of
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 LIVE_KEEP_SECONDS = 24 * 3600
 ACL_KEEP_SECONDS = 3 * 3600  # raw dnsmasq ACL rows: only needed until the blocks are joined
 ACL_MAX_KEEP_SECONDS = 2 * 86400  # … but never longer, even if Unbound pulls keep failing
@@ -30,6 +31,7 @@ ACL_MATCH_SECONDS = 1  # an ACL line and its Unbound block line share the epoch 
 # several devices in the same second, and no ACL line found.
 CLIENT_SEVERAL = "*"
 CLIENT_UNKNOWN = "?"
+CLIENT_FIREWALLA = "fw"  # the Firewalla's own lookups (logged without a MAC)
 LOOPBACK_CLIENTS = frozenset({"127.0.0.1", "::1"})
 DAY = 86400
 
@@ -216,6 +218,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
     v3 adds ``domains.zone`` (backfilled from ``hits``) and the blocklist tables.
     v4 adds ``acl_events`` and ``clients`` (created by the schema script, nothing to backfill).
     v5 adds the Firewalla name columns to ``clients`` (filled by the next ACL poll).
+    v6 drops placeholder MACs (``ff:ff:…``) from ``clients``: they were never one device.
     """
     row = conn.execute("SELECT v FROM meta WHERE k='schema_version'").fetchone()
     version = int(row[0]) if row else 0
@@ -239,6 +242,10 @@ def _migrate(conn: sqlite3.Connection) -> None:
             conn.execute(
                 "UPDATE domains SET zone = COALESCE((SELECT h.zone FROM hits h"
                 " WHERE h.domain = domains.domain ORDER BY h.bucket DESC LIMIT 1), '')"
+            )
+        if version and version < 6:
+            conn.execute(
+                "DELETE FROM clients WHERE mac IN ('ff:ff:ff:ff:ff:ff', '00:00:00:00:00:00')"
             )
         meta_set(conn, schema_version=SCHEMA_VERSION)
 
@@ -1019,8 +1026,15 @@ def owner_names(conn: sqlite3.Connection, domains: Iterable[str]) -> dict[str, s
 # ----------------------------------------------------------------- clients
 
 
+_MAC_VALUE = re.compile(r"[0-9a-f]{2}(:[0-9a-f]{2}){5}")
+
+
 class AclRow(NamedTuple):
-    """One allowed query from Firewalla's dnsmasq ACL log."""
+    """One allowed query from Firewalla's dnsmasq ACL log.
+
+    ``mac`` is the client value used for the join: a device MAC, :data:`CLIENT_FIREWALLA`,
+    the sender's IP when its MAC is unknown, or ``""`` before that is resolved.
+    """
 
     ts: int
     domain: str
@@ -1044,6 +1058,8 @@ def acl_commit(conn: sqlite3.Connection, rows: Sequence[AclRow], now: int, **met
     newest: dict[str, AclRow] = {}
     first: dict[str, int] = {}
     for r in rows:
+        if not _MAC_VALUE.fullmatch(r.mac):
+            continue  # this Firewalla or a bare IP: joinable, but not a device to list
         if r.mac not in newest or r.ts >= newest[r.mac].ts:
             newest[r.mac] = r
         first[r.mac] = min(first.get(r.mac, r.ts), r.ts)
@@ -1069,17 +1085,24 @@ def acl_commit(conn: sqlite3.Connection, rows: Sequence[AclRow], now: int, **met
 
 
 def resolve_client(conn: sqlite3.Connection, domain: str, ts: int) -> str:
-    """The device behind a block: its MAC, :data:`CLIENT_SEVERAL` or :data:`CLIENT_UNKNOWN`."""
-    macs = [
-        str(m)
-        for (m,) in conn.execute(
-            "SELECT DISTINCT mac FROM acl_events WHERE domain=? AND ts BETWEEN ? AND ? LIMIT 2",
-            (domain, ts - ACL_MATCH_SECONDS, ts + ACL_MATCH_SECONDS),
-        )
-    ]
-    if not macs:
-        return CLIENT_UNKNOWN
-    return macs[0] if len(macs) == 1 else CLIENT_SEVERAL
+    """The device behind a block: its MAC, :data:`CLIENT_SEVERAL` or :data:`CLIENT_UNKNOWN`.
+
+    The ACL line and the Unbound line share the epoch second, so a device that asked in
+    that exact second wins; ``± ACL_MATCH_SECONDS`` is only the fallback (a second boundary
+    between the two logs). Before, a neighbour asking one second earlier or later made the
+    block "several clients".
+    """
+    for lo, hi in ((ts, ts), (ts - ACL_MATCH_SECONDS, ts + ACL_MATCH_SECONDS)):
+        macs = [
+            str(m)
+            for (m,) in conn.execute(
+                "SELECT DISTINCT mac FROM acl_events WHERE domain=? AND ts BETWEEN ? AND ? LIMIT 2",
+                (domain, lo, hi),
+            )
+        ]
+        if macs:
+            return macs[0] if len(macs) == 1 else CLIENT_SEVERAL
+    return CLIENT_UNKNOWN
 
 
 def top_clients(

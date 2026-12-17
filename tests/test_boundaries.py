@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 
-from blocktop import acl, alerts, config, lists, store
+from blocktop import acl, alerts, clients, config, lists, store
 from blocktop.daemon import WATCHDOG_TIMEOUTS, Daemon, Watchdog
 from blocktop.pull import MAX_CLOCK_SKEW_SECONDS, DiskLowError
 from blocktop.remote import Remote, RemoteError, local_prefix
@@ -396,3 +396,135 @@ def test_non_utf8_secret_file_is_a_config_error(make_env, tmp_path) -> None:  # 
 def test_chunk_size_fits_container_tmpfs(make_env) -> None:  # type: ignore[no-untyped-def]
     with pytest.raises(config.ConfigError, match="PULL_CHUNK_MB"):
         make_env(PULL_CHUNK_MB="64")
+
+
+# ---------------------------------------- ACL rows without a MAC (ff:ff:ff:ff:ff:ff)
+
+NO_MAC = "ff:ff:ff:ff:ff:ff"
+PHONE = "02:00:00:00:00:0a"
+PHONE_V6 = "2001:db8:1d8:fa00:1ee7:3fc9:3eec:eeef"
+FW_V4 = "192.0.2.1"
+
+
+def _no_mac_pull(env, *, ip4: str = "", ip6: str = ""):  # type: ignore[no-untyped-def]
+    env.acl_append(acl_line(T0, "app.example", NO_MAC, ip4=ip4, ip6=ip6))
+    env.append(block_line(T0, "app.example"))
+    conn = env.conn()
+    env.puller(conn).pull()
+    return conn
+
+
+def test_no_mac_ipv6_resolved_through_firewalla(make_env, fake_redis, fake_ip) -> None:  # type: ignore[no-untyped-def]
+    fake_ip([f"{FW_V4}/24"])
+    fake_redis({}, ips={PHONE_V6: PHONE})
+    env = make_env(CLIENTS="on")
+    conn = _no_mac_pull(env, ip6=PHONE_V6)
+    assert dict(store.top_clients(conn, 0, 10)) == {PHONE: 1}
+    assert store.client_addresses(conn) == {PHONE: ("", PHONE_V6)}  # never ff:ff:…
+
+
+def test_no_mac_from_firewalla_itself(make_env, fake_redis, fake_ip) -> None:  # type: ignore[no-untyped-def]
+    fake_ip([f"{FW_V4}/24", "10.217.234.1/24"])
+    env = make_env(CLIENTS="on")
+    conn = _no_mac_pull(env, ip4="10.217.234.1")
+    assert dict(store.top_clients(conn, 0, 10)) == {store.CLIENT_FIREWALLA: 1}
+    assert clients.label(env.cfg, store.CLIENT_FIREWALLA) == "this Firewalla"
+    assert not clients.is_device(store.CLIENT_FIREWALLA)
+    assert store.client_macs(conn) == []  # not sent to the Redis name lookup
+
+
+@pytest.mark.parametrize("names", ["on", "off"])
+def test_no_mac_unknown_address_is_the_ip(make_env, fake_redis, fake_ip, names) -> None:  # type: ignore[no-untyped-def]
+    fake_ip([f"{FW_V4}/24"])
+    fake_redis({}, ips={PHONE_V6: PHONE})  # only used with CLIENT_NAMES_FIREWALLA=on
+    env = make_env(CLIENTS="on", CLIENT_NAMES_FIREWALLA=names)
+    other = "2001:db8::99"
+    conn = _no_mac_pull(env, ip6=other)
+    assert dict(store.top_clients(conn, 0, 10)) == {other: 1}
+    assert store.client_macs(conn) == []
+
+
+def test_old_placeholder_client_is_dropped_and_shown_unknown(make_env) -> None:  # type: ignore[no-untyped-def]
+    env = make_env(CLIENTS="on")
+    conn = env.conn()
+    conn.execute(
+        "INSERT INTO clients(mac, first_seen, last_seen) VALUES(?, 0, 0), (?, 0, 0)",
+        (NO_MAC, MAC1),
+    )
+    conn.execute("UPDATE meta SET v='5' WHERE k='schema_version'")
+    conn.close()
+    conn = env.conn()  # migrates to v6
+    assert store.client_macs(conn) == [MAC1]
+    assert clients.label(env.cfg, NO_MAC) == "unknown client"
+    assert not clients.is_device(NO_MAC)
+
+
+# ------------------------------- ACL log rotated with copytruncate (Firewalla's way)
+
+
+def _acl_rows(conn) -> list[str]:  # type: ignore[no-untyped-def]
+    return sorted(r[0] for r in conn.execute("SELECT domain FROM acl_events"))
+
+
+def _acl_poll(env, conn) -> acl.AclStats:  # type: ignore[no-untyped-def]
+    return acl.poll(conn, Remote(env.cfg, local_prefix()), env.cfg, int(env.clock.now))
+
+
+@pytest.mark.parametrize("regrown", [False, True])
+def test_acl_copytruncate_reads_the_rest_from_dot1(make_env, regrown) -> None:  # type: ignore[no-untyped-def]
+    env = make_env(CLIENTS="on")
+    conn = env.conn()
+    env.puller(conn)  # RUN_DIR
+    env.acl_append(acl_line(T0, "a.example", MAC1))
+    _acl_poll(env, conn)
+    inode = env.acl.stat().st_ino
+    env.acl_append(acl_line(T0 + 1, "b.example", MAC1))  # written after the poll …
+    env.acl_copytruncate()  # … then copied to .1 and emptied in place
+    assert env.acl.stat().st_ino == inode
+    after = [acl_line(T0 + 2, "c.example", MAC1)]
+    if regrown:  # past the old read position: used to skip the start silently
+        after += [acl_line(T0 + 3, f"d{i}.example", MAC1) for i in range(3)]
+    env.acl_append("".join(after))
+    stats = _acl_poll(env, conn)
+    assert not stats.gap
+    expected = ["a.example", "b.example", "c.example"]
+    expected += [f"d{i}.example" for i in range(3)] if regrown else []
+    assert _acl_rows(conn) == expected
+    assert _acl_poll(env, conn).rows == 0  # nothing read twice
+
+
+def test_acl_two_copytruncates_between_polls_is_a_gap(make_env) -> None:  # type: ignore[no-untyped-def]
+    env = make_env(CLIENTS="on")
+    conn = env.conn()
+    env.puller(conn)
+    env.acl_append(acl_line(T0, "a.example", MAC1))
+    _acl_poll(env, conn)
+    env.acl_append(acl_line(T0 + 1, "lost.example", MAC1))
+    env.acl_copytruncate()
+    env.acl_append(acl_line(T0 + 2, "lost2.example", MAC1))
+    env.acl_copytruncate()  # .1 no longer starts like the file we were reading
+    env.acl_append(acl_line(T0 + 3, "c.example", MAC1))
+    assert _acl_poll(env, conn).gap
+    assert _acl_rows(conn) == ["a.example", "c.example"]
+
+
+def test_block_after_copytruncate_gets_its_device(make_env) -> None:  # type: ignore[no-untyped-def]
+    env = make_env(CLIENTS="on", CLIENT_NAMES_FIREWALLA="off")
+    conn = env.conn()
+    p = env.puller(conn)
+    env.acl_append(acl_line(T0, "warmup.example", MAC1))
+    p.pull()
+    env.acl_append(acl_line(T0 + 5, "beacons.example", MAC2))
+    env.acl_copytruncate()
+    env.append(block_line(T0 + 5, "beacons.example"))
+    p.pull()
+    assert dict(store.top_clients(conn, 0, 10)) == {MAC2: 1}  # was '?' before
+
+
+def test_exact_second_beats_a_neighbour(make_env) -> None:  # type: ignore[no-untyped-def]
+    env = make_env(CLIENTS="on", CLIENT_NAMES_FIREWALLA="off")
+    env.acl_append(acl_line(T0, "x.example", MAC1) + acl_line(T0 + 1, "x.example", MAC2))
+    env.append(block_line(T0, "x.example"))
+    conn = env.conn()
+    env.puller(conn).pull()
+    assert dict(store.top_clients(conn, 0, 10)) == {MAC1: 1}  # was "several clients"

@@ -12,6 +12,7 @@ The ``prefix`` argv is ``ssh … user@host`` in production; tests substitute
 
 from __future__ import annotations
 
+import ipaddress
 import re
 import shlex
 import subprocess
@@ -29,6 +30,7 @@ ROTATED_SUFFIX_RE = re.compile(r"^\.[0-9]{10}$")
 FW_MAC_RE = re.compile(r"[0-9A-F]{2}(:[0-9A-F]{2}){5}")
 FW_NAME_FIELDS = ("name", "userLocalDomain", "localDomain", "dhcpName", "dnsmasq.dhcp.leaseName")
 FW_SUFFIX_KEY = "local:domain:suffix"
+IP_BATCH = 200  # addresses per redis-cli call
 # Blocklist file names returned by `find` are only used if they look like this.
 LIST_FILE_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$")
 
@@ -308,6 +310,25 @@ class Remote:
             found.append(RemoteFile(int(parts[0]), int(parts[1]), path) if ok else None)
         return found[0], found[1]
 
+    def acl_heads(self, length: int) -> tuple[str | None, str | None]:
+        """sha256 of the first ``length`` bytes of ``(ACL_LOG, ACL_LOG.1)``; ``None`` if missing.
+
+        Tells a file emptied in place (logrotate ``copytruncate``: same inode, new content)
+        from one that just grew, and finds the copy of the old content in ``.1``.
+        """
+        paths = [self.cfg.acl_log, f"{self.cfg.acl_log}.1"]
+        cmd = "; ".join(
+            f"if test -f {shlex.quote(p)}; then head -c {int(length)} -- {shlex.quote(p)}"
+            " | sha256sum; else echo -; fi"
+            for p in paths
+        )
+        lines = self._run(f"set -o pipefail; {cmd}").decode("utf-8", "replace").splitlines()
+        heads: list[str | None] = []
+        for line in [*lines, "-", "-"][:2]:
+            digest = line.split()[0] if line.strip() else "-"
+            heads.append(digest if len(digest) == 64 else None)
+        return heads[0], heads[1]
+
     def read_acl(self, suffix: str, inode: int, offset: int, length: int, out: BinaryIO) -> None:
         """Stream ``[offset, offset+length)`` of ``ACL_LOG<suffix>`` if it is still ``inode``.
 
@@ -353,6 +374,41 @@ class Remote:
             raise RemoteError("names", f"redis-cli returned {len(lines)} lines")
         found = {mac: lines[i * width : (i + 1) * width] for i, mac in enumerate(macs)}
         return lines[-1], found
+
+    def own_addresses(self) -> set[str]:
+        """Every address on the Firewalla's interfaces (``ip -o addr show``, read-only)."""
+        found: set[str] = set()
+        for line in self._run("ip -o addr show").decode("utf-8", "replace").splitlines():
+            parts = line.split()
+            for i, word in enumerate(parts[:-1]):
+                if word in {"inet", "inet6"}:
+                    try:
+                        found.add(str(ipaddress.ip_address(parts[i + 1].split("/", 1)[0])))
+                    except ValueError:
+                        continue
+        return found
+
+    def firewalla_ip_macs(self, ips: list[str]) -> dict[str, str]:
+        """``{ip: mac}`` from Firewalla's Redis ``host:ip4:<ip>`` / ``host:ip6:<ip>`` (``HGET
+        … mac``, read-only). IPs are re-parsed before they go into the command; addresses
+        Firewalla has no device for are left out; MACs come back lower-case."""
+        found: dict[str, str] = {}
+        canon = [str(ipaddress.ip_address(ip)) for ip in ips]
+        for i in range(0, len(canon), IP_BATCH):
+            batch = canon[i : i + IP_BATCH]
+            cmds = [f"HGET host:ip{ipaddress.ip_address(ip).version}:{ip} mac" for ip in batch]
+            script = " ".join(shlex.quote(c) for c in cmds)
+            out = self._run(f"printf '%s\\n' {script} | redis-cli --raw")
+            lines = out.decode("utf-8", "replace").split("\n")
+            if lines and lines[-1] == "":
+                lines.pop()
+            if len(lines) != len(batch):
+                raise RemoteError("names", f"redis-cli returned {len(lines)} lines")
+            for ip, value in zip(batch, lines, strict=True):
+                mac = value.strip().lower()
+                if FW_MAC_RE.fullmatch(mac.upper()):
+                    found[ip] = mac
+        return found
 
     def delete_rotated(self, name: str) -> None:
         """Delete a blocktop-rotated file. Refuses anything else."""

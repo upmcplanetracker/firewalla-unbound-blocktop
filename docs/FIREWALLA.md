@@ -57,8 +57,9 @@ Every command runs as `pi` over SSH and is built only from validated settings.
 | Rotation | `LD_LIBRARY_PATH=$U $U/unbound-control -c $U/unbound.conf log_reopen` |
 | After draining a rotated file | `tail -c +<start> blocks.log.<epoch> \| sha256sum` compared with the local mirror |
 | Only if the checksums match | `rm -f blocks.log.<epoch>` (names must match `blocks.log.<10 digits>`) |
-| `CLIENTS=on`: every `CLIENT_PULL_MINUTES` and before every pull | `stat -c '%i %s'` and `dd … skip=<offset> count=<n>` on `/alog/dnsmasq-acl.log` and `.1` (read-only; the `dd` only runs if the inode is unchanged) |
+| `CLIENTS=on`: every `CLIENT_PULL_MINUTES` and before every pull | `stat -c '%i %s'`, `head -c <n> … \| sha256sum` (was the file emptied in place?) and `dd … skip=<offset> count=<n>` on `/alog/dnsmasq-acl.log` and `.1` (read-only; the `dd` only runs if the inode is unchanged) |
 | `CLIENTS=on` with `CLIENT_NAMES_FIREWALLA=on`: after each ACL read | `redis-cli --raw` with `HMGET host:mac:<MAC> name userLocalDomain localDomain dhcpName dnsmasq.dhcp.leaseName` and `GET local:domain:suffix` on stdin (read-only; MACs checked first) |
+| `CLIENTS=on`: only when an ACL line has no MAC (`ff:ff:ff:ff:ff:ff`) | `ip -o addr show` (is it the Firewalla itself?), then `redis-cli --raw` with `HGET host:ip4:<ip> mac` / `HGET host:ip6:<ip> mac` (read-only; addresses re-parsed first) |
 
 If `log_reopen` fails, the rename is undone straight away, so Unbound never writes to an orphaned file. Rotation then stays off and the Health view says so. If blocktop is stopped or killed between the rename and `log_reopen`, the next pull renames the file back before it reads anything (blocktop marks the rotation before the rename), so the file Unbound is still writing to is never deleted. blocktop never sends SIGHUP to Unbound or restarts it: either one is a full reload, which clears the cache and re-reads about a million zones.
 
@@ -88,7 +89,7 @@ F=/home/pi/.firewalla/config/unbound_local/00-blocktop-allow.conf; L='    local-
 ## Firewalla quirks blocktop handles
 
 - **Every block is logged twice.** dnsmasq forwards each query to Unbound twice, giving two lines with different source ports in the same second. `DEDUP_SECONDS=1` counts them once.
-- **Unbound's client is always `127.0.0.1`.** Unbound only sees dnsmasq. With `CLIENTS=on`, blocktop reads the real device (MAC, IP) from Firewalla's dnsmasq ACL log, `/alog/dnsmasq-acl.log`, read-only. Its `ts=` is the same epoch second as the Unbound line. Firewalla rotates it about every 10 minutes, so it is read every `CLIENT_PULL_MINUTES` and before every pull. See [Clients](CONFIG.md#clients).
+- **Unbound's client is always `127.0.0.1`.** Unbound only sees dnsmasq. With `CLIENTS=on`, blocktop reads the real device (MAC, IP) from Firewalla's dnsmasq ACL log, `/alog/dnsmasq-acl.log`, read-only. Its `ts=` is the same epoch second as the Unbound line. Firewalla rotates it about every 10 minutes by copying it to `.1` and emptying it in place, so it is read every `CLIENT_PULL_MINUTES` and before every pull, and the unread rest of a rotated file is read from `.1`. See [Clients](CONFIG.md#clients).
 - **VLANs look the same to Unbound.** Every network's dnsmasq forwards to the same Unbound, so blocks from all VLANs (and the main LAN) arrive as `127.0.0.1`. With `CLIENTS=on`, `CLIENT_NETWORKS` labels each device by subnet instead.
 - **The bundled `unbound-control` needs `LD_LIBRARY_PATH`** to find its own `libhiredis`.
 - **Firewalla can restart Unbound on its own.** That's harmless: Unbound appends to the same file.
@@ -97,4 +98,4 @@ F=/home/pi/.firewalla/config/unbound_local/00-blocktop-allow.conf; L='    local-
 
 ## Package rule
 
-Never use apt or dpkg on the Firewalla. Package changes go through Firewalla's own `apt-get.sh`. blocktop needs no packages: `find`, `dd`, `head`, `tail`, `sha256sum`, `stat`, `mv`, `rm`, `redis-cli` and the bundled `unbound-control` are already there.
+Never use apt or dpkg on the Firewalla. Package changes go through Firewalla's own `apt-get.sh`. blocktop needs no packages: `find`, `dd`, `head`, `tail`, `sha256sum`, `stat`, `ip`, `mv`, `rm`, `redis-cli` and the bundled `unbound-control` are already there.

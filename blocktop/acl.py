@@ -20,16 +20,18 @@ the lines in between are gone (a *gap*): counted, logged and shown in Health.
 
 from __future__ import annotations
 
+import hashlib
 import ipaddress
 import logging
 import re
 import sqlite3
 import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, TypeVar
 
 from blocktop import store
-from blocktop.config import Config, normalise_mac
+from blocktop.config import PLACEHOLDER_MACS, Config, normalise_mac
 from blocktop.remote import Remote, RemoteError, RemoteFile
 from blocktop.store import AclRow
 
@@ -40,6 +42,8 @@ _ACL = re.compile(
     r"sh=(?P<sh>\S*) sh6=(?P<sh6>\S*) dn=(?P<dn>[^\s\]]+)(?: pid=\S*?)?\]?$"
 )
 _NAME = re.compile(r"[a-z0-9_-]+(\.[a-z0-9_-]+)*")
+_T = TypeVar("_T")
+HEAD_BYTES = 256  # start of the tracked file, hashed to notice it was emptied in place
 
 
 @dataclass(slots=True)
@@ -62,6 +66,8 @@ def parse_line(line: str) -> AclRow | Literal[False] | None:
     if m["verdict"] != "Allowed":
         return None
     mac = normalise_mac(m["mac"])
+    if mac in PLACEHOLDER_MACS:
+        mac = ""  # dnsmasq doesn't know it: resolved from the IP (see NoMacResolver)
     domain = m["dn"].lower()
     domain = domain[:-1] if domain.endswith(".") and len(domain) > 1 else domain
     if mac is None or len(domain) > 253 or not _NAME.fullmatch(domain):
@@ -71,7 +77,70 @@ def parse_line(line: str) -> AclRow | Literal[False] | None:
         ip6 = str(ipaddress.IPv6Address(m["sh6"])) if m["sh6"] else ""
     except ValueError:
         return False
+    if not mac and not (ip4 or ip6):
+        return False  # no MAC and no address: nothing to join on
     return AclRow(int(m["ts"]), domain, mac, ip4, ip6)
+
+
+class NoMacResolver:
+    """Gives ACL rows logged without a MAC (``ff:ff:ff:ff:ff:ff``) a client.
+
+    Firewalla's dnsmasq logs that placeholder for its own lookups and for addresses it has
+    not tied to a device yet (typically a phone's temporary IPv6 address). In order:
+
+    1. an address of the Firewalla itself → :data:`store.CLIENT_FIREWALLA`;
+    2. the device Firewalla's Redis has for that address (``CLIENT_NAMES_FIREWALLA=on``);
+    3. the address itself.
+
+    One instance per poll: the Firewalla's addresses and Redis answers are cached.
+    Connectivity failures propagate; any other lookup failure falls back to the address.
+    """
+
+    def __init__(self, remote: Remote, cfg: Config) -> None:
+        self.remote = remote
+        self.cfg = cfg
+        self._own: set[str] | None = None
+        self._macs: dict[str, str | None] = {}
+
+    def _call(self, fn: Callable[[], _T], default: _T) -> _T:
+        try:
+            return fn()
+        except RemoteError as exc:
+            if exc.kind in {"hostkey", "auth", "network", "timeout", "exec"}:
+                raise
+            log.debug("client lookup unavailable: %s", exc)
+            return default
+
+    def resolve(self, rows: list[AclRow]) -> list[AclRow]:
+        """``rows`` with every empty ``mac`` replaced by a client value."""
+        pending = [r for r in rows if not r.mac]
+        if not pending:
+            return rows
+        if self._own is None:
+            empty: set[str] = set()
+            self._own = self._call(self.remote.own_addresses, empty)
+        own = self._own
+        if self.cfg.client_names_firewalla:
+            ask = sorted(
+                {ip for r in pending for ip in (r.ip6, r.ip4) if ip and ip not in own}
+                - self._macs.keys()
+            )
+            if ask:
+                none: dict[str, str] = {}
+                answer = self._call(lambda: self.remote.firewalla_ip_macs(ask), none)
+                self._macs.update({ip: answer.get(ip) for ip in ask})
+        out = []
+        for r in rows:
+            if r.mac:
+                out.append(r)
+                continue
+            ips = [ip for ip in (r.ip6, r.ip4) if ip]
+            if any(ip in own for ip in ips):
+                client = store.CLIENT_FIREWALLA
+            else:
+                client = next((m for ip in ips if (m := self._macs.get(ip))), ips[0])
+            out.append(r._replace(mac=client))
+        return out
 
 
 def parse_chunk(data: bytes, stats: AclStats) -> list[AclRow]:
@@ -109,6 +178,33 @@ def _plan(
     return ([(old, 0, True)] if old else []) + [(cur, 0, False)], True
 
 
+def _decode_head(value: str | None) -> tuple[int, str]:
+    length, _, digest = (value or "").partition(":")
+    return (int(length) if length.isdigit() else 0), digest
+
+
+def _plan_truncated(
+    remote: Remote, cur: RemoteFile, old: RemoteFile | None, offset: int, head: str | None
+) -> tuple[list[tuple[RemoteFile, int, bool]], bool] | None:
+    """The plan when the tracked file is still ``cur``'s inode but was emptied in place
+    (Firewalla rotates the ACL log with logrotate ``copytruncate``), else ``None``.
+
+    The old content, up to the rotation, is then the copy in ``.1``: finish it from
+    ``offset`` before reading ``cur`` from the start. Without this the lines between the
+    last read and the rotation were never read (their blocks showed as unknown client),
+    and once ``cur`` had regrown past ``offset`` its first lines were skipped unnoticed.
+    """
+    head_len, digest = _decode_head(head)
+    if not head_len:
+        return None
+    cur_head, old_head = remote.acl_heads(head_len)
+    if cur_head == digest and cur.size >= offset:
+        return None  # same content, just grown
+    if old is not None and old_head == digest and old.size >= offset:
+        return [(old, offset, True), (cur, 0, False)], False
+    return [(cur, 0, False)], True
+
+
 def poll(conn: sqlite3.Connection, remote: Remote, cfg: Config, now: int) -> AclStats:
     """Read new ACL lines into ``acl_events`` / ``clients``. Raises :class:`RemoteError`."""
     stats = AclStats()
@@ -117,7 +213,13 @@ def poll(conn: sqlite3.Connection, remote: Remote, cfg: Config, now: int) -> Acl
         raise RemoteError("acl", f"{cfg.acl_log} not found")
     inode = int(store.meta_get(conn, "acl_inode", "0") or 0)
     offset = int(store.meta_get(conn, "acl_offset", "0") or 0)
-    plan, stats.gap = _plan(cur, old, inode, offset)
+    truncated = (
+        _plan_truncated(remote, cur, old, offset, store.meta_get(conn, "acl_head"))
+        if inode and inode == cur.inode
+        else None
+    )
+    plan, stats.gap = truncated or _plan(cur, old, inode, offset)
+    resolver = NoMacResolver(remote, cfg)
     if stats.gap:
         gaps = int(store.meta_get(conn, "acl_gaps", "0") or 0) + 1
         store.meta_set(conn, acl_gaps=gaps, acl_last_gap=now)
@@ -126,11 +228,13 @@ def poll(conn: sqlite3.Connection, remote: Remote, cfg: Config, now: int) -> Acl
             "(CLIENT_PULL_MINUTES too long, or blocktop was down); blocks then show client '?'"
         )
     for f, start, final in plan:
-        pos = _read(conn, remote, cfg, f=f, pos=start, final=final, stats=stats, now=now)
+        pos = _read(
+            conn, remote, cfg, f=f, pos=start, final=final, stats=stats, now=now, resolver=resolver
+        )
         if final:
             # Done with the rotated file (or it moved on to .2.gz): continue from the
             # current file.
-            store.meta_set(conn, acl_inode=cur.inode, acl_offset=0)
+            store.meta_set(conn, acl_inode=cur.inode, acl_offset=0, acl_head=None)
         if pos is None:
             # The current file was rotated mid-read: keep the position _read committed for
             # its inode, so the next poll resumes it from .1 instead of re-reading it all.
@@ -151,6 +255,7 @@ def _read(
     final: bool,
     stats: AclStats,
     now: int,
+    resolver: NoMacResolver,
 ) -> int | None:
     """Read ``[pos, f.size)`` of ``f`` chunk by chunk; returns the new position (None: moved)."""
     suffix = ".1" if final else ""
@@ -175,10 +280,14 @@ def _read(
                     break  # partial line dnsmasq is still writing
                 cut = len(data) - 1  # absurd line longer than a chunk: drop it as garbage
             data = data[: cut + 1]
-        rows = parse_chunk(data, stats)
+        rows = resolver.resolve(parse_chunk(data, stats))
+        head: dict[str, object] = {}
+        if pos == 0 and not final:  # start of the current file: remember what it begins with
+            first = data[:HEAD_BYTES]
+            head["acl_head"] = f"{len(first)}:{hashlib.sha256(first).hexdigest()}"
         pos += len(data)
         stats.bytes += len(data)
-        store.acl_commit(conn, rows, now, acl_inode=f.inode, acl_offset=pos)
+        store.acl_commit(conn, rows, now, acl_inode=f.inode, acl_offset=pos, **head)
         if end:
             break
     return pos
