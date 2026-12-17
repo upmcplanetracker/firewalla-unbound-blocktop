@@ -98,3 +98,24 @@ async def test_group_and_expand_are_lit_while_on(make_env) -> None:  # type: ign
         await pilot.press("g", "x")  # grouped again, collapsed again
         await pilot.pause()
         assert lit() == {"group"}
+
+
+async def test_filter_shows_esc_back_first(make_env) -> None:  # type: ignore[no-untyped-def]
+    env = make_env()
+    env.conn().close()
+    app = BlocktopApp(env.cfg)
+
+    def footer() -> list[tuple[str, str]]:
+        return [(k.key_display, k.description) for k in app.screen.query(FooterKey)]
+
+    async with app.run_test(size=(160, 40)) as pilot:
+        await pilot.pause()
+        assert ("esc", "Back") not in footer()
+        await pilot.press("slash", "a")
+        await pilot.pause()
+        assert footer()[0] == ("esc", "Back")  # bottom-left, like Help's "esc Exit"
+        assert app.filter == "a"
+        await pilot.press("escape")
+        await pilot.pause()
+        assert app.filter == "" and not app.query_one("#filter").display
+        assert ("esc", "Back") not in footer()

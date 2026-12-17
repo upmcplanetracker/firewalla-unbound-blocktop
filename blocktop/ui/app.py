@@ -652,6 +652,13 @@ class _Rows:
             table.add_row(*cells, height=height, key=key)
 
 
+class FilterInput(Input):
+    """The ``/`` filter box: while it has focus the footer shows ``esc Back`` (closes and
+    clears it), like the Help screen's ``esc Exit``."""
+
+    BINDINGS: ClassVar[list[BindingType]] = [Binding("escape", "app.clear_filter", "Back")]
+
+
 class ToggleFooter(Footer):
     """Footer of the main screen: re-lights the toggles that are on (Pause, Group, Expand)
     each time it rebuilds its entries, which would otherwise drop the highlight."""
@@ -763,7 +770,7 @@ class BlocktopApp(App[None]):
         yield Static(id="status")
         yield Static(id="views")
         yield Static(legend_text(), id="legend")
-        yield Input(placeholder="filter domains (substring)…", id="filter")
+        yield FilterInput(placeholder="filter domains (substring)…", id="filter")
         with ContentSwitcher(initial="tops", id="switch"):
             with Grid(id="tops"):
                 # Window set depends only on DAYS_KEEP_DATA: fixed for the process lifetime.
