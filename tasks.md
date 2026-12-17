@@ -90,6 +90,7 @@ Done: v1 (§12/§14), v1.1 (§15), v1.2 (§16). Current: plan.md §18. Branch: `
 - [x] daemon: catch-all, watchdog heartbeat, breaker clamp; alerts `HTTPException`
 - [x] disk check on DB volume; list OSError isolated; streamed list index; `PULL_CHUNK_MB` ≤ 32
 - [x] `*_FILE` decode error; `StopTimeout=30`
+- [x] no-MAC ACL rows: this Firewalla / Redis IP→MAC / IP; schema v6
 - [x] tests + ruff/mypy
 - [x] docs (this repo + firewalla-huge-blocklists)
 - [ ] PR → `main`

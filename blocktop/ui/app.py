@@ -909,7 +909,7 @@ class BlocktopApp(App[None]):
             name = clients.label(self.cfg, client, names)
             special = not clients.is_device(client)
             cell = Text(wrap(name, name_width), style="dim" if special else "")
-            net = clients.network_of(self.cfg, *addrs.get(client, ("", "")))
+            net = clients.network_of(self.cfg, *clients.addresses(client, addrs))
             if net:
                 last = cell.plain.rsplit("\n", 1)[-1]
                 sep = " · " if len(last) + len(net) + 3 <= name_width else "\n"

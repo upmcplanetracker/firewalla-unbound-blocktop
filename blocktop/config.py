@@ -44,6 +44,9 @@ TRUE_WORDS = frozenset({"1", "true", "yes", "y", "on", "enable", "enabled"})
 FALSE_WORDS = frozenset({"0", "false", "no", "n", "off", "disable", "disabled"})
 _BOOL_HINT = "must be on or off (also true/false, yes/no, 1/0, enable/disable)"
 _MAC = re.compile(r"[0-9a-f]{2}(:[0-9a-f]{2}){5}")
+# What Firewalla's dnsmasq logs when it does not know the sender's MAC (its own lookups, an
+# IPv6 address it has not tied to a device yet). Never a device.
+PLACEHOLDER_MACS = frozenset({"ff:ff:ff:ff:ff:ff", "00:00:00:00:00:00"})
 _CLIENT_NAME = re.compile(r"[A-Za-z0-9 ._'()-]{1,32}")
 DEFAULT_ACL_LOG = "/alog/dnsmasq-acl.log"
 

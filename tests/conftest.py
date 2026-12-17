@@ -144,6 +144,8 @@ for line in sys.stdin.read().splitlines():
     if cmd == "HMGET":
         for f in fields:
             print(db.get("hashes", {}).get(key, {}).get(f, ""))
+    elif cmd == "HGET":
+        print(db.get("hashes", {}).get(key, {}).get(fields[0], ""))
     elif cmd == "GET":
         print(db.get("keys", {}).get(key, ""))
 """
@@ -151,11 +153,12 @@ for line in sys.stdin.read().splitlines():
 
 @pytest.fixture
 def fake_redis(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[..., Path]:
-    """Put a fake ``redis-cli`` on PATH; ``fake_redis({MAC: {field: value}}, suffix)``."""
+    """Put a fake ``redis-cli`` on PATH; ``fake_redis({MAC: {field: value}}, suffix, ips)``
+    (``ips``: ``{address: MAC}`` for ``host:ip4:`` / ``host:ip6:``)."""
     import json  # noqa: PLC0415
 
     bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
+    bin_dir.mkdir(exist_ok=True)
     cli = bin_dir / "redis-cli"
     cli.write_text(FAKE_REDIS)
     cli.chmod(0o755)
@@ -163,14 +166,41 @@ def fake_redis(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[...,
     monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
     monkeypatch.setenv("FAKE_REDIS_DB", str(db))
 
-    def set_db(hosts: dict[str, dict[str, str]], suffix: str = "") -> Path:
+    def set_db(
+        hosts: dict[str, dict[str, str]], suffix: str = "", ips: dict[str, str] | None = None
+    ) -> Path:
         keys = {"local:domain:suffix": suffix} if suffix else {}
         hashes = {f"host:mac:{mac.upper()}": fields for mac, fields in hosts.items()}
+        for ip, mac in (ips or {}).items():
+            version = 6 if ":" in ip else 4
+            hashes[f"host:ip{version}:{ip}"] = {"mac": mac.upper()}
         db.write_text(json.dumps({"hashes": hashes, "keys": keys}))
         return db
 
     set_db({})
     return set_db
+
+
+@pytest.fixture
+def fake_ip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[list[str]], None]:
+    """Put a fake ``ip`` on PATH; ``fake_ip(["192.0.2.1/24", …])`` sets ``ip -o addr show``."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    tool = bin_dir / "ip"
+    monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
+
+    def set_addrs(addrs: list[str]) -> None:
+        lines = [
+            f"{i}: if{i}    {'inet6' if ':' in a else 'inet'} {a} scope global if{i}\\"
+            "       valid_lft forever preferred_lft forever"
+            for i, a in enumerate(addrs, 2)
+        ]
+        body = "".join(f"echo '{line}'\n" for line in lines)
+        tool.write_text(f"#!/bin/sh\n{body}")
+        tool.chmod(0o755)
+
+    set_addrs([])
+    return set_addrs
 
 
 @pytest.fixture

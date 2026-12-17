@@ -59,6 +59,7 @@ Every command runs as `pi` over SSH and is built only from validated settings.
 | Only if the checksums match | `rm -f blocks.log.<epoch>` (names must match `blocks.log.<10 digits>`) |
 | `CLIENTS=on`: every `CLIENT_PULL_MINUTES` and before every pull | `stat -c '%i %s'` and `dd … skip=<offset> count=<n>` on `/alog/dnsmasq-acl.log` and `.1` (read-only; the `dd` only runs if the inode is unchanged) |
 | `CLIENTS=on` with `CLIENT_NAMES_FIREWALLA=on`: after each ACL read | `redis-cli --raw` with `HMGET host:mac:<MAC> name userLocalDomain localDomain dhcpName dnsmasq.dhcp.leaseName` and `GET local:domain:suffix` on stdin (read-only; MACs checked first) |
+| `CLIENTS=on`: only when an ACL line has no MAC (`ff:ff:ff:ff:ff:ff`) | `ip -o addr show` (is it the Firewalla itself?), then `redis-cli --raw` with `HGET host:ip4:<ip> mac` / `HGET host:ip6:<ip> mac` (read-only; addresses re-parsed first) |
 
 If `log_reopen` fails, the rename is undone straight away, so Unbound never writes to an orphaned file. Rotation then stays off and the Health view says so. If blocktop is stopped or killed between the rename and `log_reopen`, the next pull renames the file back before it reads anything (blocktop marks the rotation before the rename), so the file Unbound is still writing to is never deleted. blocktop never sends SIGHUP to Unbound or restarts it: either one is a full reload, which clears the cache and re-reads about a million zones.
 
@@ -97,4 +98,4 @@ F=/home/pi/.firewalla/config/unbound_local/00-blocktop-allow.conf; L='    local-
 
 ## Package rule
 
-Never use apt or dpkg on the Firewalla. Package changes go through Firewalla's own `apt-get.sh`. blocktop needs no packages: `find`, `dd`, `head`, `tail`, `sha256sum`, `stat`, `mv`, `rm`, `redis-cli` and the bundled `unbound-control` are already there.
+Never use apt or dpkg on the Firewalla. Package changes go through Firewalla's own `apt-get.sh`. blocktop needs no packages: `find`, `dd`, `head`, `tail`, `sha256sum`, `stat`, `ip`, `mv`, `rm`, `redis-cli` and the bundled `unbound-control` are already there.

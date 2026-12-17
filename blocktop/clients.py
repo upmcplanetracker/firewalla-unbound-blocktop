@@ -1,8 +1,10 @@
 """Display names for the ``client`` column: device names, networks and the special values.
 
-``client`` is a MAC (from the dnsmasq ACL log, :mod:`blocktop.acl`), ``*`` (several devices in
-the same second), ``?`` (no ACL line found), dnsmasq's loopback address (blocks from before
-client tracking, or with ``CLIENTS=off``) or the IP of a device that queried Unbound directly.
+``client`` is a MAC (from the dnsmasq ACL log, :mod:`blocktop.acl`), ``fw`` (the Firewalla's
+own lookups), ``*`` (several devices in the same second), ``?`` (no ACL line found), dnsmasq's
+loopback address (blocks from before client tracking, or with ``CLIENTS=off``) or an IP: a
+device that queried Unbound directly, or one dnsmasq logged without a MAC that Firewalla has
+no device for.
 
 A MAC's name, first match wins:
 
@@ -24,11 +26,25 @@ import re
 import unicodedata
 from collections.abc import Mapping, Sequence
 
-from blocktop.config import Config
-from blocktop.store import CLIENT_SEVERAL, CLIENT_UNKNOWN, LOOPBACK_CLIENTS, ClientNames
+from blocktop.config import PLACEHOLDER_MACS, Config
+from blocktop.store import (
+    CLIENT_FIREWALLA,
+    CLIENT_SEVERAL,
+    CLIENT_UNKNOWN,
+    LOOPBACK_CLIENTS,
+    ClientNames,
+)
 
 SEVERAL_LABEL = "several clients"
 UNKNOWN_LABEL = "unknown client"
+FIREWALLA_LABEL = "this Firewalla"
+_SPECIAL_LABELS = {
+    CLIENT_SEVERAL: SEVERAL_LABEL,
+    CLIENT_UNKNOWN: UNKNOWN_LABEL,
+    CLIENT_FIREWALLA: FIREWALLA_LABEL,
+    # dnsmasq's "no MAC" placeholder, stored as a device before v1.2.4
+    **dict.fromkeys(PLACEHOLDER_MACS, UNKNOWN_LABEL),
+}
 BEFORE_LABEL = "before client tracking"
 DEFAULT_LAN_SUFFIX = "lan"
 MAX_NAME = 64
@@ -56,10 +72,9 @@ def from_firewalla(fields: Sequence[str], suffix: str) -> ClientNames:
 
 def label(cfg: Config, client: str, names: Names | None = None) -> str:
     """Short name for a client value (see the module docstring for the order)."""
-    if client == CLIENT_SEVERAL:
-        return SEVERAL_LABEL
-    if client == CLIENT_UNKNOWN:
-        return UNKNOWN_LABEL
+    special = _SPECIAL_LABELS.get(client)
+    if special is not None:
+        return special
     if client in LOOPBACK_CLIENTS:
         return BEFORE_LABEL if cfg.clients_enabled else client
     if client in cfg.client_names:
@@ -72,7 +87,11 @@ def label(cfg: Config, client: str, names: Names | None = None) -> str:
 
 def is_device(client: str) -> bool:
     """True for a real device (MAC or direct IP), false for the special values."""
-    return client not in {CLIENT_SEVERAL, CLIENT_UNKNOWN} and client not in LOOPBACK_CLIENTS
+    return (
+        client not in {CLIENT_SEVERAL, CLIENT_UNKNOWN, CLIENT_FIREWALLA}
+        and client not in LOOPBACK_CLIENTS
+        and client not in PLACEHOLDER_MACS
+    )
 
 
 def network_of(cfg: Config, *ips: str) -> str:
