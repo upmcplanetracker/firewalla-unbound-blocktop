@@ -24,6 +24,7 @@ from blocktop.sites import site_of
 SCHEMA_VERSION = 5
 LIVE_KEEP_SECONDS = 24 * 3600
 ACL_KEEP_SECONDS = 3 * 3600  # raw dnsmasq ACL rows: only needed until the blocks are joined
+ACL_MAX_KEEP_SECONDS = 2 * 86400  # … but never longer, even if Unbound pulls keep failing
 ACL_MATCH_SECONDS = 1  # an ACL line and its Unbound block line share the epoch second
 # Client values that are not a device: dnsmasq itself (before client tracking or with it off),
 # several devices in the same second, and no ACL line found.
@@ -143,7 +144,7 @@ CREATE TABLE IF NOT EXISTS zone_owner(
     zone TEXT PRIMARY KEY,
     file TEXT NOT NULL
 ) WITHOUT ROWID;
--- dnsmasq ACL log rows (v4), pruned to ACL_KEEP_SECONDS; joined to blocks by (domain, ts).
+-- dnsmasq ACL log rows (v4), kept until joined (see acl_floor); joined to blocks by (domain, ts).
 CREATE TABLE IF NOT EXISTS acl_events(
     ts     INTEGER NOT NULL,
     domain TEXT    NOT NULL,
@@ -598,6 +599,7 @@ def drilldown(conn: sqlite3.Connection, domain: str, now: int) -> Drill:
 def prune(conn: sqlite3.Connection, cutoff: int, now: int) -> dict[str, int]:
     """Delete rows older than ``cutoff``; live events older than 24 h too."""
     live_cutoff = max(cutoff, now - LIVE_KEEP_SECONDS)
+    acl_cutoff = acl_floor(conn, now)
     deleted: dict[str, int] = {}
     with transaction(conn):
         for name, sql, arg in (
@@ -612,7 +614,7 @@ def prune(conn: sqlite3.Connection, cutoff: int, now: int) -> dict[str, int]:
             ("domains", "DELETE FROM domains WHERE last_seen < ?", cutoff),
             ("lists", "DELETE FROM lists WHERE removed IS NOT NULL AND removed < ?", cutoff),
             ("clients", "DELETE FROM clients WHERE last_seen < ?", cutoff),
-            ("acl_events", "DELETE FROM acl_events WHERE ts < ?", now - ACL_KEEP_SECONDS),
+            ("acl_events", "DELETE FROM acl_events WHERE ts < ?", acl_cutoff),
             (
                 "list_zones",
                 "DELETE FROM list_zones WHERE file NOT IN (SELECT file FROM lists) AND ? >= 0",
@@ -858,11 +860,8 @@ def lists_all(conn: sqlite3.Connection) -> list[ListFileRow]:
     ]
 
 
-def list_replace(
-    conn: sqlite3.Connection, row: ListFileRow, zones: Iterable[str], *, batch: int = 50_000
-) -> None:
-    """Replace one file's metadata and zones (call inside a transaction)."""
-    conn.execute("DELETE FROM list_zones WHERE file=?", (row.file,))
+def list_finish(conn: sqlite3.Connection, row: ListFileRow) -> None:
+    """Write one file's metadata row (call inside a transaction)."""
     conn.execute(
         f"INSERT OR REPLACE INTO lists({_LIST_COLS}) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
         (
@@ -879,14 +878,32 @@ def list_replace(
             int(row.generated),
         ),
     )
+
+
+def list_replace(
+    conn: sqlite3.Connection, row: ListFileRow, zones: Iterable[str], *, batch: int = 50_000
+) -> int:
+    """Replace one file's metadata and zones (call inside a transaction).
+
+    ``zones`` may be a generator with repeats; it is consumed in batches of ``batch``, so
+    memory stays flat. Returns the number of distinct zones stored.
+    """
+    conn.execute("DELETE FROM list_zones WHERE file=?", (row.file,))
+    list_finish(conn, row)
+    stored = 0
     chunk: list[tuple[str, str]] = []
     for zone in zones:
         chunk.append((zone, row.file))
         if len(chunk) >= batch:
-            conn.executemany("INSERT OR IGNORE INTO list_zones(zone, file) VALUES(?,?)", chunk)
+            stored += conn.executemany(
+                "INSERT OR IGNORE INTO list_zones(zone, file) VALUES(?,?)", chunk
+            ).rowcount
             chunk.clear()
     if chunk:
-        conn.executemany("INSERT OR IGNORE INTO list_zones(zone, file) VALUES(?,?)", chunk)
+        stored += conn.executemany(
+            "INSERT OR IGNORE INTO list_zones(zone, file) VALUES(?,?)", chunk
+        ).rowcount
+    return stored
 
 
 def list_mark_removed(conn: sqlite3.Connection, file: str, now: int) -> None:
@@ -1012,6 +1029,16 @@ class AclRow(NamedTuple):
     ip6: str
 
 
+def acl_floor(conn: sqlite3.Connection, now: int) -> int:
+    """Oldest ACL row still needed: :data:`ACL_KEEP_SECONDS` before the start of the last
+    successful Unbound pull (blocks after it are not joined yet), at most
+    :data:`ACL_MAX_KEEP_SECONDS` back. Anchoring on *now* would drop the rows of blocks
+    still waiting on the Firewalla when pulls are rare or failing."""
+    raw = meta_get(conn, "ingested_through")
+    ingested = int(raw) if raw and raw.isdigit() else now
+    return max(min(now, ingested) - ACL_KEEP_SECONDS, now - ACL_MAX_KEEP_SECONDS)
+
+
 def acl_commit(conn: sqlite3.Connection, rows: Sequence[AclRow], now: int, **meta: object) -> None:
     """Store ACL rows, refresh ``clients`` and set ``meta`` (the read position) atomically."""
     newest: dict[str, AclRow] = {}
@@ -1020,7 +1047,7 @@ def acl_commit(conn: sqlite3.Connection, rows: Sequence[AclRow], now: int, **met
         if r.mac not in newest or r.ts >= newest[r.mac].ts:
             newest[r.mac] = r
         first[r.mac] = min(first.get(r.mac, r.ts), r.ts)
-    floor = now - ACL_KEEP_SECONDS
+    floor = acl_floor(conn, now)
     with transaction(conn):
         conn.executemany(
             "INSERT INTO acl_events(ts, domain, mac, ip) VALUES(?,?,?,?)",

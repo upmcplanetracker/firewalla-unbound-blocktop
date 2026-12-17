@@ -43,9 +43,9 @@ On every pull, after the block log:
 
    `# List:` is the name shown; without it the file name is used (`mine.conf` → `mine`). `# Source:` and `# Entries:` appear in Health.
 
-Ignored automatically: files with no block zones (`unbound_local.conf`, `unbound_custom.conf`, split-DNS `redirect` files such as `p1-caddy.conf`, `blocktop-logging.conf`, the allow file), `update_dns.sh` temp files (`.x.tmp.PID`, `x.conf.tmp.PID`), and names with characters other than `A-Z a-z 0-9 . _ -`.
+Ignored automatically: files with no block zones (`unbound_local.conf`, `unbound_custom.conf`, split-DNS `redirect` files such as `p1-caddy.conf`, `blocktop-logging.conf`, the allow file), `update_dns.sh` temp files (`.x.tmp.PID`, `x.conf.tmp.PID`), and file names with characters other than `A-Z a-z 0-9 . _ -`, starting with `-` or `.`, or longer than 128 characters. update_dns.sh accepts an `OUTPUT_FILE` starting with `-`; blocktop skips it, so don't start one with `-`. A `# List:` name longer than 64 characters is shown as the file name instead.
 
-update_dns.sh replaces files atomically. If a file changes while blocktop copies it, that copy is discarded and retried at the next pull.
+update_dns.sh replaces files atomically. If a file changes while blocktop copies it, that copy is discarded and retried at the next pull. Zones are streamed into the database in batches, so even multi-million-zone files fit the container's 256 MB memory limit; files over `LIST_MAX_MB` are skipped and reported.
 
 ## How a block is attributed
 
@@ -91,6 +91,6 @@ Every block line names the local-zone that matched (`rlcdn.com.` for `id.rlcdn.c
 
 Cost: about 75 MB of database per million zones, and a few seconds to re-index when a list file changes.
 
-## RPZ (planned)
+## RPZ
 
-When RPZ support lands (plan.md §17), lists loaded as Unbound RPZ zones name themselves in the log (`rpz-log-name`), so they need no index. Local-zone files and RPZ zones can be mixed: both appear in the same Lists view.
+firewalla-huge-blocklists converts RPZ-format lists (`example.com CNAME .`) to `local-zone` files like every other format, so they are attributed today with no extra setup. Native RPZ support in blocktop (plan.md §17) is only for RPZ zones you load into Unbound yourself (`rpz:` clauses): those name themselves in the log (`rpz-log-name`) and need no index, and they can be mixed with local-zone files in the same Lists view.

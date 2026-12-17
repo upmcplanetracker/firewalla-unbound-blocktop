@@ -43,6 +43,8 @@ HealthCmd=blocktop healthcheck
 HealthInterval=30s
 HealthStartPeriod=30s
 HealthOnFailure=kill
+# Let the supervisor stop the daemon cleanly (it waits up to 15 s); Podman's default is 10 s.
+StopTimeout=30
 
 # Optional web UI (set WEB_ENABLED=true, WEB_BIND=*:8080 in the env file; IPv4 + IPv6):
 # PublishPort=127.0.0.1:8080:8080

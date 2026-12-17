@@ -27,6 +27,7 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
+from dataclasses import fields as dataclass_fields
 from pathlib import Path
 
 from blocktop import acl, clients, store
@@ -46,6 +47,8 @@ HEAD_BYTES = 256
 CONNECTIVITY_KINDS = frozenset({"hostkey", "auth", "network", "timeout", "exec"})
 MAX_ERROR_SAMPLES_LOGGED = 5
 NAMES_BATCH = 200  # MACs per redis-cli call (keeps the remote command line short)
+# Block lines further ahead of the local clock than this are a wrong clock, not data.
+MAX_CLOCK_SKEW_SECONDS = 86400
 
 
 class PullBusyError(Exception):
@@ -66,6 +69,8 @@ class PullStats:
     duplicates: int = 0
     parse_errors: int = 0
     rotated: int = 0
+    too_old: int = 0  # older than DAYS_KEEP_DATA: skipped
+    future: int = 0  # over MAX_CLOCK_SKEW_SECONDS ahead of the local clock: skipped
     warnings: list[str] = field(default_factory=list)
 
 
@@ -154,10 +159,13 @@ class Puller:
         return int(self.clock())
 
     def check_disk(self) -> None:
-        """Raise :class:`DiskLowError` if the mirror volume is nearly full."""
-        free_mb = shutil.disk_usage(self.cfg.log_dir).free // (1024 * 1024)
-        if free_mb < self.cfg.min_free_mb:
-            raise DiskLowError(f"{free_mb} MB free < MIN_FREE_MB={self.cfg.min_free_mb}")
+        """Raise :class:`DiskLowError` if the mirror or the database volume is nearly full."""
+        for label, path in (("mirror", self.cfg.log_dir), ("database", self.cfg.db_path.parent)):
+            free_mb = shutil.disk_usage(path).free // (1024 * 1024)
+            if free_mb < self.cfg.min_free_mb:
+                raise DiskLowError(
+                    f"{label} volume: {free_mb} MB free < MIN_FREE_MB={self.cfg.min_free_mb}"
+                )
 
     def _check_deadline(self, deadline: float) -> None:
         if self.clock() > deadline:
@@ -175,7 +183,11 @@ class Puller:
         now = self._now()
         deadline = deadline or (self.clock() + self.cfg.pull_timeout_seconds)
         self.check_disk()
-        first_run = store.meta_get(self.conn, "initialized") is None
+        # "First run" = nothing was ever tracked, so a first pull that failed half-way
+        # (after a rotation, say) never makes the next one skip a new log's bytes.
+        first_run = store.meta_get(self.conn, "initialized") is None and not store.file_states(
+            self.conn, include_closed=True
+        )
 
         if self.cfg.qstats_enabled:
             # Before `find`: every block Unbound logged up to the sample is drained below.
@@ -183,10 +195,14 @@ class Puller:
         if self.cfg.allow_list_enabled:
             self._read_allow_list()
         remote_files = self.remote.list_files()
+        if self.cfg.remote_delete:
+            remote_files = self._recover_rotation(remote_files, stats)
         if self.cfg.clients_enabled:
             # After `find`: the ACL lines for every block up to those sizes are local below.
             self._poll_acl()
         self._sync(remote_files, stats, now, deadline, first_run)
+        if store.meta_get(self.conn, "initialized") is None:
+            store.meta_set(self.conn, initialized=now, last_rotate=now)
 
         if self.cfg.remote_delete:
             self._maybe_rotate(remote_files, stats, deadline)
@@ -194,8 +210,19 @@ class Puller:
         if self.cfg.lists_enabled:
             self._index_lists()
 
-        if first_run:
-            store.meta_set(self.conn, initialized=now, last_rotate=now)
+        if stats.too_old:
+            stats.warnings.append(
+                f"{stats.too_old} block lines older than DAYS_KEEP_DATA skipped"
+                " (old log, or the Firewalla clock is behind)"
+            )
+        if stats.future:
+            stats.warnings.append(
+                f"{stats.future} block lines over {MAX_CLOCK_SKEW_SECONDS // 3600} h in the"
+                " future skipped (check the Firewalla's and this host's clocks)"
+            )
+        # Every block logged before this pull started is now ingested (ACL rows older than
+        # this minus ACL_KEEP_SECONDS can no longer be needed).
+        store.meta_set(self.conn, ingested_through=now)
         return stats
 
     def pull_acl(self) -> acl.AclStats | None:
@@ -256,22 +283,27 @@ class Puller:
             log.info("Firewalla device names: %d changed", changed)
         store.meta_set(self.conn, names_status="ok", names_checked=now)
 
-    def _with_clients(self, events: list[Event]) -> list[Event]:
-        """Replace dnsmasq's loopback client with the device from the ACL log."""
+    def _client_resolver(self) -> Callable[[Event], str] | None:
+        """A function giving the device behind each block (the ACL log join), or ``None``.
+
+        Applied before deduplication, so blocks of two devices are never merged into one.
+        """
+        if not self.cfg.clients_enabled:
+            return None
         since = int(store.meta_get(self.conn, "acl_since", "0") or 0)
         if not since:
-            return events
+            return None
         cache: dict[tuple[str, int], str] = {}
-        out = []
-        for ev in events:
+
+        def client_of(ev: Event) -> str:
             if ev.client not in store.LOOPBACK_CLIENTS or ev.ts < since:
-                out.append(ev)  # a direct Unbound client, or older than client tracking
-                continue
+                return ev.client  # a direct Unbound client, or older than client tracking
             key = (ev.domain, ev.ts)
             if key not in cache:
                 cache[key] = store.resolve_client(self.conn, ev.domain, ev.ts)
-            out.append(replace(ev, client=cache[key]))
-        return out
+            return cache[key]
+
+        return client_of
 
     def _sample_qstats(self) -> None:
         """Store an ``unbound-control stats_noreset`` sample; never fails the pull itself."""
@@ -306,6 +338,10 @@ class Puller:
             if exc.kind in CONNECTIVITY_KINDS:
                 raise
             store.meta_set(self.conn, lists_status=f"error: {str(exc)[:200]}")
+            return
+        except OSError as exc:  # local copy failed (disk full …): the blocks are already in
+            log.warning("blocklist index failed: %s", exc)
+            store.meta_set(self.conn, lists_status=f"error: {type(exc).__name__}: {exc}"[:200])
             return
         status = "ok" if not result.skipped else "skipped: " + ", ".join(result.skipped)[:300]
         store.meta_set(self.conn, lists_status=status, lists_checked=now)
@@ -454,35 +490,53 @@ class Puller:
         self, fs: FileState, complete: bytes, size: int, cutoff: int, stats: PullStats
     ) -> None:
         self._append_mirror(fs, complete)
-        result = parse_chunk(
-            complete, self.cfg.block_actions, self.deduper, cutoff, MAX_ERROR_SAMPLES_LOGGED
-        )
+        # Work on a copy of the position: if anything below fails, ``fs`` still says what
+        # is committed, and the deduper forgets this chunk, so a retry counts it again.
+        new = replace(fs)
+        self.deduper.begin()
+        try:
+            result = parse_chunk(
+                complete,
+                self.cfg.block_actions,
+                self.deduper,
+                cutoff,
+                MAX_ERROR_SAMPLES_LOGGED,
+                max_ts=self._now() + MAX_CLOCK_SKEW_SECONDS,
+                client_of=self._client_resolver(),
+            )
+            new.offset += len(complete)
+            new.mirror_size += len(complete)
+            new.size = size
+            new.last_seen = self._now()
+            head_len, _ = _decode_head(new.head_sha)
+            if head_len < HEAD_BYTES and new.offset > head_len:
+                new_len = min(HEAD_BYTES, new.offset)
+                if new.mirror_start == 0:
+                    with Path(new.mirror_path).open("rb") as fh:
+                        digest = hashlib.sha256(fh.read(new_len)).hexdigest()
+                else:
+                    digest = self.remote.head_sha(new.name, new_len)
+                new.head_sha = _encode_head(new_len, digest)
+            store.commit_chunk(
+                self.conn,
+                new,
+                events=result.events,
+                attributor=self.attributor,
+                source=self.cfg.source,
+                now=self._now(),
+                raw=result.raw_buckets,
+            )
+        except BaseException:
+            self.deduper.rollback()
+            raise
+        self.deduper.commit()
+        for f in dataclass_fields(FileState):
+            setattr(fs, f.name, getattr(new, f.name))
         if result.errors:
             for sample in result.error_samples or []:
                 log.warning("unparsed line: %r", sample)
-        fs.offset += len(complete)
-        fs.mirror_size += len(complete)
-        fs.size = size
-        fs.last_seen = self._now()
-        head_len, _ = _decode_head(fs.head_sha)
-        if head_len < HEAD_BYTES and fs.offset > head_len:
-            new_len = min(HEAD_BYTES, fs.offset)
-            if fs.mirror_start == 0:
-                with Path(fs.mirror_path).open("rb") as fh:
-                    digest = hashlib.sha256(fh.read(new_len)).hexdigest()
-            else:
-                digest = self.remote.head_sha(fs.name, new_len)
-            fs.head_sha = _encode_head(new_len, digest)
-        events = self._with_clients(result.events) if self.cfg.clients_enabled else result.events
-        store.commit_chunk(
-            self.conn,
-            fs,
-            events=events,
-            attributor=self.attributor,
-            source=self.cfg.source,
-            now=self._now(),
-            raw=result.raw_buckets,
-        )
+        stats.too_old += result.too_old
+        stats.future += result.future
         stats.bytes += len(complete)
         stats.lines += result.lines
         stats.blocks += result.blocks
@@ -522,15 +576,23 @@ class Puller:
         due = now - last >= self.cfg.remote_rotate_hours * 3600
         if not (due or too_big) or active.size == 0:
             return
+        # Written before the rename: if blocktop dies between the rename and log_reopen,
+        # the next pull finds this marker with the active log missing and undoes it.
+        pending = self.remote.rotated_name(now)
+        store.meta_set(self.conn, rotate_pending=pending)
         rotated = self.remote.rename_active(now)
         try:
             self.remote.log_reopen()
         except RemoteError as exc:
             self.remote.restore_active(rotated)
-            store.meta_set(self.conn, rotation_status=f"disabled: log_reopen failed ({exc.kind})")
+            store.meta_set(
+                self.conn,
+                rotate_pending=None,
+                rotation_status=f"disabled: log_reopen failed ({exc.kind})",
+            )
             stats.warnings.append(f"rotation undone: {exc}")
             return
-        store.meta_set(self.conn, last_rotate=now, rotation_status="ok")
+        store.meta_set(self.conn, last_rotate=now, rotation_status="ok", rotate_pending=None)
         stats.rotated += 1
         # Drain + verify + delete the just-rotated file (same inode, final size now fixed).
         after = {f.name: f for f in self.remote.list_files()}
@@ -538,7 +600,52 @@ class Puller:
         if rf is None:
             stats.warnings.append(f"{rotated} missing right after rotation")
             return
-        fs = next(s for s in store.file_states(self.conn) if s.inode == rf.inode)
+        fs = next((s for s in store.file_states(self.conn) if s.inode == rf.inode), None)
+        if fs is None:
+            # The log was replaced between the listing and the rename (Unbound restarted).
+            stats.warnings.append(f"{rotated} is not the file just drained; next pull reads it")
+            return
         fs.name = rf.name
         self._drain(fs, rf.size, True, stats, deadline)
         self._finalise_rotated(fs, rf, stats)
+
+    def _recover_rotation(
+        self, remote_files: list[RemoteFile], stats: PullStats
+    ) -> list[RemoteFile]:
+        """Finish or undo a rotation that was interrupted between rename and ``log_reopen``.
+
+        Unbound keeps writing to the renamed file until it reopens its log, so that file
+        must not be treated as final (drained to the end and deleted). Renaming it back is
+        exact (Unbound's file handle never moved); if it is gone, ``log_reopen`` at least
+        makes Unbound write to a file blocktop can see again. Returns the new listing.
+        Raises :class:`RemoteError` if neither works, so the pull fails and nothing is deleted.
+        """
+        pending = store.meta_get(self.conn, "rotate_pending")
+        if not pending:
+            return remote_files
+        names = {f.name for f in remote_files}
+        if self.cfg.fw_log_name in names:
+            # Rename never happened, or log_reopen did: nothing to undo.
+            stamp = pending.rsplit(".", 1)[-1]
+            store.meta_set(
+                self.conn,
+                rotate_pending=None,
+                **({"last_rotate": int(stamp)} if stamp.isdigit() else {}),
+            )
+            return remote_files
+        try:
+            if pending in names:
+                self.remote.restore_active(pending)
+                how = f"renamed {pending} back"
+            else:
+                self.remote.log_reopen()
+                how = f"{pending} is gone; ran log_reopen"
+        except RemoteError as exc:
+            store.meta_set(
+                self.conn, rotation_status=f"disabled: interrupted rotation not undone ({exc.kind})"
+            )
+            raise
+        store.meta_set(self.conn, rotate_pending=None, rotation_status="ok")
+        stats.warnings.append(f"interrupted rotation recovered: {how}")
+        log.warning("interrupted rotation recovered: %s", how)
+        return self.remote.list_files()

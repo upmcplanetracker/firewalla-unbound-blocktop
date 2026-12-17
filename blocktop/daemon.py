@@ -25,6 +25,10 @@ TICK_SECONDS = 2.0
 ONDEMAND_MIN_GAP = 5
 NO_RETRY_KINDS = frozenset({"hostkey", "auth", "refused"})
 WEEK = 7 * 86400
+# The watchdog keeps the heartbeat fresh while one loop iteration runs (a long pull, list
+# index or VACUUM) for at most this many PULL_TIMEOUT_SECONDS; a loop stuck longer goes
+# unhealthy and the healthcheck restarts the container.
+WATCHDOG_TIMEOUTS = 3
 
 
 def _minutes(seconds: int) -> int:
@@ -60,7 +64,12 @@ class Daemon:
         self.stop = stop or threading.Event()
         now = int(clock())
         self.failures = int(store.meta_get(conn, "consecutive_failures", "0") or 0)
-        self.breaker_until = int(store.meta_get(conn, "breaker_until", "0") or 0)
+        # A stored breaker never outlasts one cooldown from now (clock changes, a lower
+        # BREAKER_COOLDOWN_MINUTES after a restart).
+        self.breaker_until = min(
+            int(store.meta_get(conn, "breaker_until", "0") or 0),
+            now + cfg.breaker_cooldown_minutes * 60,
+        )
         self.next_pull = now + cfg.pull_startup_delay
         self.last_ondemand = 0
         self.started = now
@@ -120,6 +129,9 @@ class Daemon:
                 err, retryable = str(exc), exc.kind not in NO_RETRY_KINDS
             except (OSError, sqlite3.Error) as exc:
                 err = f"{type(exc).__name__}: {exc}"
+            except Exception as exc:  # a bug or unexpected input: fail this pull, keep running
+                log.exception("unexpected error in pull")
+                err, retryable = f"internal: {type(exc).__name__}: {exc}", False
             else:
                 done = int(self.clock())
                 store.pull_finish(
@@ -187,7 +199,7 @@ class Daemon:
             self.puller.pull_acl()
         except PullBusyError:
             return
-        except (RemoteError, OSError, sqlite3.Error) as exc:
+        except Exception as exc:  # RemoteError, OSError, sqlite3.Error or a bug: never fatal
             log.warning("client log poll failed: %s", exc)
             store.meta_set(
                 self.conn, acl_status=f"error: {str(exc)[:200]}", acl_last_try=int(self.clock())
@@ -288,15 +300,67 @@ class Daemon:
         self._heartbeat(int(self.clock()), shown_next)
 
     def run_forever(self) -> None:
-        """Loop until ``stop`` is set."""
+        """Loop until ``stop`` is set. One failed iteration is logged, never fatal."""
         log.info("daemon started")
+        watchdog = Watchdog(self.cfg, self.stop)
+        watchdog.start()
         while not self.stop.is_set():
+            watchdog.busy()
             try:
                 self.tick()
             except sqlite3.Error:
                 log.exception("database error in loop")
+            except Exception:
+                log.exception("unexpected error in loop")
+            finally:
+                watchdog.idle()
             self.stop.wait(TICK_SECONDS)
         log.info("daemon stopped")
+
+
+class Watchdog(threading.Thread):
+    """Touches the heartbeat every ``TICK_SECONDS`` while the loop is idle or has been busy
+    for less than ``WATCHDOG_TIMEOUTS * PULL_TIMEOUT_SECONDS``.
+
+    Without it the heartbeat only moved between pulls, so a pull, list index or VACUUM
+    longer than the healthcheck's limit got the container killed in the middle of it.
+    """
+
+    def __init__(
+        self, cfg: Config, stop: threading.Event, clock: Callable[[], float] = time.monotonic
+    ) -> None:
+        super().__init__(name="heartbeat", daemon=True)
+        self.cfg = cfg
+        self.stop = stop
+        self.clock = clock
+        self.limit = WATCHDOG_TIMEOUTS * cfg.pull_timeout_seconds
+        self._busy_since: float | None = None
+
+    def busy(self) -> None:
+        """A loop iteration starts."""
+        self._busy_since = self.clock()
+
+    def idle(self) -> None:
+        """The loop iteration ended."""
+        self._busy_since = None
+
+    def beat(self) -> bool:
+        """Touch the heartbeat unless the loop looks stuck; returns whether it did."""
+        since = self._busy_since
+        if since is not None and self.clock() - since > self.limit:
+            return False
+        try:
+            touch(self.cfg.health_path)
+        except OSError as exc:
+            log.warning("heartbeat not written: %s", exc)
+            return False
+        return True
+
+    def run(self) -> None:
+        """Beat until ``stop`` is set."""
+        while not self.stop.is_set():
+            self.beat()
+            self.stop.wait(TICK_SECONDS)
 
 
 def main(cfg: Config) -> int:

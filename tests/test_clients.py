@@ -262,8 +262,12 @@ def test_prune_and_forget(make_env) -> None:  # type: ignore[no-untyped-def]
     assert conn.execute("SELECT COUNT(*) FROM acl_events").fetchone()[0] == 0
 
     store.acl_commit(conn, [store.AclRow(T0, "b.example", MAC1, "", "")], T0 + 60)
+    # No Unbound pull since: the row may still be needed for blocks not yet pulled.
     deleted = store.prune(conn, cutoff=T0 + 1, now=T0 + 4 * 3600)
-    assert deleted["clients"] == 1 and deleted["acl_events"] == 1
+    assert deleted["clients"] == 1 and deleted["acl_events"] == 0
+    store.meta_set(conn, ingested_through=T0 + 4 * 3600)  # a pull ran after the row
+    deleted = store.prune(conn, cutoff=T0 + 1, now=T0 + 4 * 3600)
+    assert deleted["acl_events"] == 1
 
 
 # --------------------------------------------------------------- heartbeat

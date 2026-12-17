@@ -16,7 +16,8 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from dataclasses import dataclass, field
+from collections.abc import Callable
+from dataclasses import dataclass, field, replace
 from enum import Enum
 
 _PREFIX = re.compile(r"^\[(?P<ts>\d{9,11})\] unbound\[\d+:\d+\] ")
@@ -93,6 +94,33 @@ class Deduper:
     def __init__(self, window: int) -> None:
         self.window = window
         self._last: dict[tuple[str, str, str], int] = {}
+        # Previous values of keys changed since begin(); None while not journaling.
+        self._journal: dict[tuple[str, str, str], int | None] | None = None
+        self._newest = 0
+
+    def begin(self) -> None:
+        """Start journaling: :meth:`rollback` then undoes every :meth:`keep` until
+        :meth:`commit`. Used so a chunk whose DB commit fails is not remembered as seen."""
+        self._journal = {}
+
+    def commit(self) -> None:
+        """Keep the journaled changes (the chunk was stored)."""
+        self._journal = None
+        self._prune()
+
+    def rollback(self) -> None:
+        """Forget every change since :meth:`begin` (the chunk was not stored)."""
+        for key, old in (self._journal or {}).items():
+            if old is None:
+                self._last.pop(key, None)
+            else:
+                self._last[key] = old
+        self._journal = None
+
+    def _prune(self) -> None:
+        if len(self._last) > self._PRUNE_AT:
+            horizon = self._newest - self.window
+            self._last = {k: v for k, v in self._last.items() if v >= horizon}
 
     def keep(self, ev: Event) -> bool:
         """Return ``True`` if ``ev`` should be counted."""
@@ -102,10 +130,12 @@ class Deduper:
         last = self._last.get(key)
         if last is not None and 0 <= ev.ts - last <= self.window:
             return False
+        if self._journal is not None:
+            self._journal.setdefault(key, last)
         self._last[key] = ev.ts
-        if len(self._last) > self._PRUNE_AT:
-            horizon = ev.ts - self.window
-            self._last = {k: v for k, v in self._last.items() if v >= horizon}
+        self._newest = max(self._newest, ev.ts)
+        if self._journal is None:
+            self._prune()
         return True
 
 
@@ -119,6 +149,7 @@ class ParseResult:
     duplicates: int = 0
     ignored: int = 0
     too_old: int = 0
+    future: int = 0  # ahead of the local clock by more than the allowed skew
     errors: int = 0
     error_samples: list[str] | None = None
     # Every in-retention block line per minute bucket, duplicates included. Unbound's
@@ -133,11 +164,16 @@ def parse_chunk(
     deduper: Deduper,
     cutoff_ts: int,
     max_error_samples: int = 5,
+    *,
+    max_ts: int | None = None,
+    client_of: Callable[[Event], str] | None = None,
 ) -> ParseResult:
     """Parse a buffer of complete ``\\n``-terminated lines.
 
-    Events older than ``cutoff_ts`` (retention) are dropped and counted. Bytes
-    that are not valid UTF-8 are replaced rather than raising.
+    Events older than ``cutoff_ts`` (retention) and newer than ``max_ts`` (a Firewalla
+    clock far ahead of ours) are dropped and counted in ``too_old`` / ``future``. Bytes
+    that are not valid UTF-8 are replaced rather than raising. ``client_of`` replaces an
+    event's client *before* deduplication, so two devices are never merged into one.
     """
     result = ParseResult(events=[], error_samples=[])
     samples = result.error_samples
@@ -158,7 +194,12 @@ def parse_chunk(
         if ev.ts < cutoff_ts:
             result.too_old += 1
             continue
+        if max_ts is not None and ev.ts > max_ts:
+            result.future += 1
+            continue
         result.raw_buckets[ev.bucket] += 1
+        if client_of is not None:
+            ev = replace(ev, client=client_of(ev))
         if not deduper.keep(ev):
             result.duplicates += 1
             continue

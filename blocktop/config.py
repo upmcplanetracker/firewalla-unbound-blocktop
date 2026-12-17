@@ -188,6 +188,9 @@ class _Env:
             except OSError as exc:
                 self.errors.append(f"{file_var}: cannot read file ({exc.strerror})")
                 return None
+            except UnicodeDecodeError:
+                self.errors.append(f"{file_var}: file is not UTF-8 text")
+                return None
         value = self._env.get(name)
         return value.strip() if value is not None else None
 
@@ -411,7 +414,8 @@ def load(env: Mapping[str, str] | None = None, *, require_ssh: bool = True) -> C
         pull_backoff_base=e.float_("PULL_BACKOFF_BASE", 5.0, 0.0, 300.0),
         pull_startup_delay=e.int_("PULL_STARTUP_DELAY", 10, 0, 3600),
         ssh_connect_timeout=e.int_("SSH_CONNECT_TIMEOUT", 10, 1, 120),
-        chunk_bytes=e.int_("PULL_CHUNK_MB", 16, 1, 256) * 1024 * 1024,
+        # Each chunk is staged in /tmp (64 MB tmpfs) and held in memory a few times over.
+        chunk_bytes=e.int_("PULL_CHUNK_MB", 16, 1, 32) * 1024 * 1024,
         breaker_threshold=e.int_("BREAKER_THRESHOLD", 5, 1, 100),
         breaker_cooldown_minutes=e.int_("BREAKER_COOLDOWN_MINUTES", 60, 1, 1440),
         remote_rotate_hours=e.int_("REMOTE_ROTATE_HOURS", 24, 1, 168),

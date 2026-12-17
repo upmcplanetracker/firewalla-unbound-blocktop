@@ -386,3 +386,23 @@ Branch `fix/drill-esc-footer`. Enter on a domain in the client screen opened **t
 
 ## 30. Docker Hub login for release builds
 Branch `ci/dockerhub-login`. Release builds failed twice with `429` from `auth.docker.io` while pulling `moby/buildkit` (anonymous pulls are limited per runner IP, shared with other repos). The image job logs in to Docker Hub first when the `DOCKERHUB_USERNAME` / `DOCKERHUB_TOKEN` secrets exist (read-only token); without them it behaves as before.
+
+## 32. Boundary hardening (v1.2.4)
+Branch `fix/boundary-hardening`. Audit of every external boundary (SSH/remote files, network replies, timestamps, ENV, container restarts) for silent data loss, crashes and duplicate work on retry.
+
+- **Interrupted rotation (data loss):** a kill between `mv blocks.log blocks.log.<epoch>` and `log_reopen` left Unbound writing to the renamed file; the next pull drained it as final, verified it and **deleted it while Unbound still wrote to it**, and never re-opened the log (`blocks.log not found`). Now `meta.rotate_pending` is set before the rename; the next pull sees the active log missing and renames the file back (Unbound's fd never moved), or runs `log_reopen` if the file is gone. Rotated files are never finalised while that is unresolved.
+- **Retry after a failed commit (data loss):** the deduper remembered a chunk's events before its commit; a retry in the same daemon dropped them as duplicates. The deduper now journals and rolls back with the transaction.
+- **Dedup before client:** dedup keyed on dnsmasq's `127.0.0.1`, so with `DEDUP_SECONDS` > 1 two devices blocked from the same name inside the window counted once. The client is resolved first, then deduplicated.
+- **First run interrupted:** with `BACKFILL_ON_FIRST_RUN=false`, a first pull that rotated and then failed left `initialized` unset, so the next pull skipped the new log's existing bytes. First run now means no file was ever tracked, and `initialized` is set right after the first sync.
+- **Rotation race:** `StopIteration` when the renamed file had an untracked inode (crashed the daemon). Now a warning; the next pull handles the file.
+- **Timestamps:** lines older than `DAYS_KEEP_DATA` were dropped without a word; lines more than a day ahead of the local clock were stored and counted in every window. Both are now counted, logged and kept out (`clock?` warning).
+- **ACL re-read:** an ACL file rotated mid-read reset the position to offset 0 of the tracked inode, so the next poll re-read (duplicated) everything already committed. The committed position is kept.
+- **ACL rows pruned before the join:** raw ACL rows were kept 3 h from *now*; with `PULL_INTERVAL_MINUTES` > 180 or Unbound pulls failing for hours, blocks were joined after their ACL rows were gone (all `?`). Rows are now kept 3 h past the start of the last successful pull (at most 2 days).
+- **Daemon crash loops:** any exception other than `OSError`/`sqlite3.Error` (and `http.client` errors from a misbehaving alert endpoint) killed the daemon; the supervisor restarted it into the same failure. Pulls record unexpected errors as failed pulls; the loop logs and continues.
+- **Healthcheck kill mid-pull:** the heartbeat was only touched between pulls; a pull, list index or weekly `VACUUM` longer than ~2 min made the Quadlet (`HealthOnFailure=kill`) kill the container mid-pull. A watchdog thread keeps the heartbeat fresh while a loop iteration runs, for at most `3 × PULL_TIMEOUT_SECONDS`.
+- **Breaker after restart:** a stored `breaker_until` (clock change, lower `BREAKER_COOLDOWN_MINUTES`) is clamped to one cooldown from start.
+- **Disk:** only the mirror volume was checked; the DB volume (list copies, SQLite) is checked too. A list copy failing on a full disk no longer fails the pull.
+- **Memory:** list indexing held every zone in a Python set (~2× the file size) under a 256 MB container limit with `LIST_MAX_MB=256`; zones are now streamed to SQLite in batches. `PULL_CHUNK_MB` is capped at 32: larger chunks did not fit the 64 MB `/tmp` tmpfs (`ENOSPC` on every pull) or memory.
+- **Config:** a `*_FILE` that is not UTF-8 crashed with a traceback; it is now a config error.
+- **Stop:** Podman's 10 s stop timeout was shorter than the supervisor's 15 s child wait; `StopTimeout=30` / `stop_grace_period: 30s`.
+- **Docs:** stale "v2" notes (lists and Firewalla names exist), missing ACL/Redis commands in FIREWALLA.md, schema v5, ACL retention wording, RPZ note aligned with firewalla-huge-blocklists (RPZ lists are converted to local-zone files, so they are attributed today).

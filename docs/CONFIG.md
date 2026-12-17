@@ -28,11 +28,11 @@ All values are checked at startup. Bad config stops the container with exit code
 |---|---|---|
 | `PULL_INTERVAL_MINUTES` | `60` | Scheduled pull interval (5–1440) |
 | `HEARTBEAT_MINUTES` | `15` | How often the daemon logs the next scheduled pull and minutes left; skipped within a minute of a pull (`0` or `off` = off). With `CLIENTS=on` the same line also says when the client log was last read, its status, and when the next read is due |
-| `PULL_TIMEOUT_SECONDS` | `300` | Hard limit for one pull and for each SSH command |
+| `PULL_TIMEOUT_SECONDS` | `300` | Hard limit for one pull and for each SSH command. The healthcheck stays green during a long pull, list index or `VACUUM`, but fails once one daemon loop has run longer than 3× this |
 | `PULL_MAX_RETRIES` | `3` | Retries per scheduled pull. Auth and host-key failures are never retried |
 | `PULL_BACKOFF_BASE` | `5` | Retry wait is `base × 2^attempt` plus random jitter (seconds) |
 | `PULL_STARTUP_DELAY` | `10` | Seconds before the first pull |
-| `PULL_CHUNK_MB` | `16` | Largest read per SSH command |
+| `PULL_CHUNK_MB` | `16` | Largest read per SSH command (1–32: each chunk is staged in the container's 64 MB `/tmp` and held in memory a few times over) |
 | `BREAKER_THRESHOLD` | `5` | Failures in a row before the circuit breaker opens |
 | `BREAKER_COOLDOWN_MINUTES` | `60` | While the breaker is open, scheduled and follow pulls wait; `r` (pull now) still tries |
 
@@ -79,7 +79,7 @@ What the Clients view shows:
 
 **Counts are blocks that reached Unbound, not every attempt.** A repeat query that dnsmasq answers from its cache (your lists answer with a 1-hour TTL) is in neither log. So a device shows roughly one block per domain per TTL, the same as the rest of blocktop.
 
-**Privacy:** this records which device was blocked from which domain, for `DAYS_KEEP_DATA`. Raw ACL rows are kept 3 hours (only until they are matched). `blocktop forget-clients` deletes every stored client at once (MACs, IPs, per-device counts) and keeps the totals; turning `CLIENTS` off stops collecting, and old client rows then age out.
+**Privacy:** this records which device was blocked from which domain, for `DAYS_KEEP_DATA`. Raw ACL rows are kept only until they are matched: 3 hours past the start of the last successful pull, never more than 2 days (so rare or failing pulls don't leave blocks as **unknown client**). `blocktop forget-clients` deletes every stored client at once (MACs, IPs, per-device counts) and keeps the totals; turning `CLIENTS` off stops collecting, and old client rows then age out.
 
 Check that the SSH user can read the log, on the Firewalla: `tail -n1 /alog/dnsmasq-acl.log` (no sudo).
 
@@ -95,13 +95,13 @@ Off until `NOTIFY_URL` is set. Checked once a minute from the daemon's own statu
 | `NOTIFY_STALE_HOURS` | `3` | Alert when no pull has succeeded for this long (counted from daemon start if it never succeeded) |
 | `NOTIFY_COOLDOWN_HOURS` | `6` | Re-send an alert that is still active at most this often |
 
-Conditions: `stale`, `breaker` (circuit breaker open), `rotation` (checksum mismatch or `log_reopen` failed), `disk` (`MIN_FREE_MB` reached). Each sends once, reminds after the cooldown while still active, and sends one "resolved" message when it clears. A failed send is retried a minute later.
+Conditions: `stale`, `breaker` (circuit breaker open), `rotation` (checksum mismatch, `log_reopen` failed, or an interrupted rotation that could not be undone), `disk` (`MIN_FREE_MB` reached). Each sends once, reminds after the cooldown while still active, and sends one "resolved" message when it clears. A failed send is retried a minute later.
 
 ## Log handling on the Firewalla
 
 | Variable | Default | Notes |
 |---|---|---|
-| `REMOTE_DELETE` | `true` | Rotate, verify and delete the log on the Firewalla. `false` = only read, never write |
+| `REMOTE_DELETE` | `true` | Rotate, verify and delete the log on the Firewalla. `false` = only read, never write; the local mirror of the active log is then kept for as long as that file exists on the Firewalla |
 | `REMOTE_ROTATE_HOURS` | `24` | How often to rotate |
 | `REMOTE_MAX_MB` | `100` | Rotate early if the active log gets bigger than this |
 
@@ -111,15 +111,15 @@ Conditions: `stale`, `breaker` (circuit breaker open), `rotation` (checksum mism
 |---|---|---|
 | `LOG_DIR` | `/data/logs` | Local raw mirror (mount `~/firewalla-logs` here) |
 | `DB_PATH` | `/data/db/blocktop.db` | SQLite database (WAL mode, file mode 600) |
-| `DAYS_KEEP_DATA` | `30` | 1–365. Database rows and mirror files older than this are pruned daily. Dashboard windows longer than this are hidden |
-| `MIN_FREE_MB` | `500` | Pulls stop while the mirror volume has less free space than this |
-| `BACKFILL_ON_FIRST_RUN` | `true` | On the first run, ingest everything already on the Firewalla (still limited by retention) |
+| `DAYS_KEEP_DATA` | `30` | 1–365. Database rows and mirror files older than this are pruned daily. Dashboard windows longer than this are hidden. Block lines already older than this when pulled are skipped and counted in the pull's warnings (Health); so are lines more than a day ahead of this host's clock |
+| `MIN_FREE_MB` | `500` | Pulls stop while the mirror volume or the database volume has less free space than this |
+| `BACKFILL_ON_FIRST_RUN` | `true` | On the first run, ingest everything already on the Firewalla (still limited by retention). `false` skips only what is in the log at the very first pull; a log file that appears later is always read from the start |
 
 ## Parsing
 
 | Variable | Default | Notes |
 |---|---|---|
-| `DEDUP_SECONDS` | `1` | Firewalla's dnsmasq sends each query to Unbound twice, so every block is logged twice. Repeats of the same name and type within this many seconds count once. `0` or `off` turns this off |
+| `DEDUP_SECONDS` | `1` | Firewalla's dnsmasq sends each query to Unbound twice, so every block is logged twice. Repeats of the same name and type from the same client within this many seconds count once (with `CLIENTS=on`, the device is matched first, so two devices are never merged). `0` or `off` turns this off |
 | `BLOCK_ACTIONS` | `always_null,always_nxdomain,always_refuse,always_deny,refuse,deny,inform_deny` | Which local-zone actions count as a block. Others, such as `redirect` for split DNS, are ignored |
 
 ## Live window
