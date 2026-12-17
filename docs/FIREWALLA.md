@@ -53,11 +53,14 @@ Every command runs as `pi` over SSH and is built only from validated settings.
 | Every pull | `dd if=… iflag=skip_bytes,count_bytes skip=<offset> count=<n>` (reads only the new bytes) |
 | Small files only | `head -c <n> … \| sha256sum` (detects a reused inode) |
 | Rotation (daily or over `REMOTE_MAX_MB`) | `mv blocks.log blocks.log.<epoch>` (only if the target name doesn't exist) |
+| Only after an interrupted rotation | `mv blocks.log.<epoch> blocks.log` (only if `blocks.log` doesn't exist), or `log_reopen` if that file is gone |
 | Rotation | `LD_LIBRARY_PATH=$U $U/unbound-control -c $U/unbound.conf log_reopen` |
 | After draining a rotated file | `tail -c +<start> blocks.log.<epoch> \| sha256sum` compared with the local mirror |
 | Only if the checksums match | `rm -f blocks.log.<epoch>` (names must match `blocks.log.<10 digits>`) |
+| `CLIENTS=on`: every `CLIENT_PULL_MINUTES` and before every pull | `stat -c '%i %s'` and `dd … skip=<offset> count=<n>` on `/alog/dnsmasq-acl.log` and `.1` (read-only; the `dd` only runs if the inode is unchanged) |
+| `CLIENTS=on` with `CLIENT_NAMES_FIREWALLA=on`: after each ACL read | `redis-cli --raw` with `HMGET host:mac:<MAC> name userLocalDomain localDomain dhcpName dnsmasq.dhcp.leaseName` and `GET local:domain:suffix` on stdin (read-only; MACs checked first) |
 
-If `log_reopen` fails, the rename is undone straight away, so Unbound never writes to an orphaned file. Rotation then stays off and the Health view says so. blocktop never sends SIGHUP to Unbound or restarts it: either one is a full reload, which clears the cache and re-reads about a million zones.
+If `log_reopen` fails, the rename is undone straight away, so Unbound never writes to an orphaned file. Rotation then stays off and the Health view says so. If blocktop is stopped or killed between the rename and `log_reopen`, the next pull renames the file back before it reads anything (blocktop marks the rotation before the rename), so the file Unbound is still writing to is never deleted. blocktop never sends SIGHUP to Unbound or restarts it: either one is a full reload, which clears the cache and re-reads about a million zones.
 
 Set `REMOTE_DELETE=false` for strictly read-only operation. You then own log growth on the Firewalla.
 
@@ -89,8 +92,9 @@ F=/home/pi/.firewalla/config/unbound_local/00-blocktop-allow.conf; L='    local-
 - **VLANs look the same to Unbound.** Every network's dnsmasq forwards to the same Unbound, so blocks from all VLANs (and the main LAN) arrive as `127.0.0.1`. With `CLIENTS=on`, `CLIENT_NETWORKS` labels each device by subnet instead.
 - **The bundled `unbound-control` needs `LD_LIBRARY_PATH`** to find its own `libhiredis`.
 - **Firewalla can restart Unbound on its own.** That's harmless: Unbound appends to the same file.
-- **Each line names the matching local-zone**, e.g. `rlcdn.com.` for `id.rlcdn.com.`. The drill-down shows it, and v2 will map it to a blocklist file.
+- **Each line names the matching local-zone**, e.g. `rlcdn.com.` for `id.rlcdn.com.`. The drill-down shows it and the list file that defines it (see [BLOCKLISTS.md](BLOCKLISTS.md)).
+- **Clocks.** Lines are stamped with the Firewalla's clock, the windows use this host's. A line more than a day ahead of this host's clock, or already older than `DAYS_KEEP_DATA`, is skipped and counted in the pull's warnings.
 
 ## Package rule
 
-Never use apt or dpkg on the Firewalla. Package changes go through Firewalla's own `apt-get.sh`. blocktop needs no packages: `find`, `dd`, `head`, `tail`, `sha256sum`, `mv`, `rm` and the bundled `unbound-control` are already there.
+Never use apt or dpkg on the Firewalla. Package changes go through Firewalla's own `apt-get.sh`. blocktop needs no packages: `find`, `dd`, `head`, `tail`, `sha256sum`, `stat`, `mv`, `rm`, `redis-cli` and the bundled `unbound-control` are already there.

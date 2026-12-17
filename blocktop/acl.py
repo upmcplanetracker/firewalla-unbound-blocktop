@@ -127,10 +127,13 @@ def poll(conn: sqlite3.Connection, remote: Remote, cfg: Config, now: int) -> Acl
         )
     for f, start, final in plan:
         pos = _read(conn, remote, cfg, f=f, pos=start, final=final, stats=stats, now=now)
-        if final or pos is None:
-            # done with the rotated file (or it moved): continue from the current file
+        if final:
+            # Done with the rotated file (or it moved on to .2.gz): continue from the
+            # current file.
             store.meta_set(conn, acl_inode=cur.inode, acl_offset=0)
         if pos is None:
+            # The current file was rotated mid-read: keep the position _read committed for
+            # its inode, so the next poll resumes it from .1 instead of re-reading it all.
             break
     if store.meta_get(conn, "acl_since") is None:
         # Blocks older than this keep dnsmasq's 127.0.0.1 ("before client tracking").

@@ -9,6 +9,7 @@ re-sends nor forgets an active alert.
 
 from __future__ import annotations
 
+import http.client
 import json
 import logging
 import sqlite3
@@ -115,7 +116,8 @@ def check(conn: sqlite3.Connection, cfg: Config, now: int, started: int, send: S
 def _deliver(send: Sender, alert: Alert, *, resolved: bool) -> bool:
     try:
         send(alert, resolved)
-    except (OSError, ValueError) as exc:  # urllib errors are OSError subclasses
+    # urllib errors are OSError subclasses; a garbled reply raises http.client.HTTPException.
+    except (OSError, ValueError, http.client.HTTPException) as exc:
         log.warning("alert %s not sent (will retry): %s", alert.key, exc)
         return False
     log.info("alert %s %s", alert.key, "resolved" if resolved else "sent")

@@ -80,3 +80,16 @@ Done: v1 (§12/§14), v1.1 (§15), v1.2 (§16). Current: plan.md §18. Branch: `
 - [x] header/live header wrap only between `│` items (`join_parts`, width-aware), tests
 - [x] New view: "until there are more"
 - [ ] PR → `main`
+
+## §32 boundary hardening (v1.2.4)
+- [x] audit: SSH/remote files, network replies, timestamps, ENV, restarts
+- [x] rotation: pending marker + recovery, no finalise while unresolved, no StopIteration
+- [x] deduper journal/rollback; client before dedup; first-run detection
+- [x] timestamps: too-old / future counted + warned
+- [x] ACL: keep committed offset on "moved"; ACL floor anchored to last successful pull
+- [x] daemon: catch-all, watchdog heartbeat, breaker clamp; alerts `HTTPException`
+- [x] disk check on DB volume; list OSError isolated; streamed list index; `PULL_CHUNK_MB` ≤ 32
+- [x] `*_FILE` decode error; `StopTimeout=30`
+- [x] tests + ruff/mypy
+- [x] docs (this repo + firewalla-huge-blocklists)
+- [ ] PR → `main`

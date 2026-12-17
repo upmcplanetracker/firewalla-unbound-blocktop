@@ -20,6 +20,7 @@ current file that sorts first (removed lists only own zones no current list has)
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 import re
 import sqlite3
@@ -55,10 +56,18 @@ class ParsedList:
         return bool(self.zones) or self.generated
 
 
-def parse_list(lines: Iterable[str], file_name: str, block_actions: frozenset[str]) -> ParsedList:
-    """Parse a list file's lines. Header values are only read from leading comments."""
+def new_parsed(file_name: str) -> ParsedList:
+    """An empty :class:`ParsedList` named after the file (``mine.conf`` → ``mine``)."""
     stem = file_name.rsplit(".", 1)[0] if file_name.endswith(".conf") else file_name
-    parsed = ParsedList(name=stem)
+    return ParsedList(name=stem)
+
+
+def scan_list(
+    lines: Iterable[str], parsed: ParsedList, block_actions: frozenset[str]
+) -> Iterator[str]:
+    """Yield a list file's block zones (repeats included) and fill ``parsed``'s header
+    fields as they are read. Streaming keeps memory flat for multi-million-zone files.
+    Header values are only read from leading comments."""
     in_header = True
     for raw in lines:
         line = raw.rstrip("\r\n")
@@ -80,7 +89,13 @@ def parse_list(lines: Iterable[str], file_name: str, block_actions: frozenset[st
             in_header = False
         z = _ZONE.match(line)
         if z and z["type"] in block_actions:
-            parsed.zones.add(z["zone"].lower().rstrip("."))
+            yield z["zone"].lower().rstrip(".")
+
+
+def parse_list(lines: Iterable[str], file_name: str, block_actions: frozenset[str]) -> ParsedList:
+    """Parse a whole list file into memory (zones as a set); see :func:`scan_list`."""
+    parsed = new_parsed(file_name)
+    parsed.zones.update(scan_list(lines, parsed, block_actions))
     return parsed
 
 
@@ -159,30 +174,45 @@ class ListIndexer:
                 self.remote.read_blocklist_file(rf.name, fh)
             if self.tmp_path.stat().st_size != rf.size:
                 return False  # replaced mid-read (update_dns.sh swaps files atomically)
-            parsed = parse_list(_read_lines(self.tmp_path), rf.name, self.block_actions)
-        finally:
-            self.tmp_path.unlink(missing_ok=True)
-        with store.transaction(self.conn):
-            store.list_replace(
-                self.conn,
-                store.ListFileRow(
+            parsed = new_parsed(rf.name)
+            with store.transaction(self.conn):
+                # Zones go straight from the file into SQLite in batches; the header is
+                # complete once the scan has passed it, so the row is finished afterwards.
+                row = store.ListFileRow(
                     file=rf.name,
                     name=parsed.name,
-                    source=parsed.source,
-                    entries=parsed.entries,
-                    zones=len(parsed.zones),
+                    source="",
+                    entries=None,
+                    zones=0,
                     mtime=rf.mtime,
                     size=rf.size,
                     indexed=now,
                     removed=None,
-                    is_list=parsed.is_list,
-                    generated=parsed.generated,
-                ),
-                parsed.zones if parsed.is_list else (),
-                batch=INSERT_BATCH,
-            )
-        if parsed.is_list:
-            zones = len(parsed.zones)
+                    is_list=False,
+                    generated=False,
+                )
+                zones = store.list_replace(
+                    self.conn,
+                    row,
+                    scan_list(_read_lines(self.tmp_path), parsed, self.block_actions),
+                    batch=INSERT_BATCH,
+                )
+                is_list = bool(zones) or parsed.generated
+                store.list_finish(
+                    self.conn,
+                    dataclasses.replace(
+                        row,
+                        name=parsed.name,
+                        source=parsed.source,
+                        entries=parsed.entries,
+                        zones=zones,
+                        is_list=is_list,
+                        generated=parsed.generated,
+                    ),
+                )
+        finally:
+            self.tmp_path.unlink(missing_ok=True)
+        if is_list:
             if old is None or old.removed or not old.is_list:
                 log.info("new list added: %s (%s): %d zones", parsed.name, rf.name, zones)
             else:

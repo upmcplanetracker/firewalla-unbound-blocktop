@@ -6,6 +6,8 @@ services:
     image: ghcr.io/upmcplanetracker/firewalla-unbound-blocktop:latest
     container_name: blocktop
     restart: unless-stopped
+    # Let the supervisor stop the daemon cleanly (it waits up to 15 s); Docker's default is 10 s.
+    stop_grace_period: 30s
     user: "1000:1000"
     read_only: true
     tmpfs:

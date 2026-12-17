@@ -220,9 +220,13 @@ class Remote:
 
     # ----------------------------------------------------------- mutations
 
+    def rotated_name(self, epoch: int) -> str:
+        """``<name>.<10-digit epoch>``: what :meth:`rename_active` renames the log to."""
+        return f"{self._active}.{int(epoch):010d}"
+
     def rename_active(self, epoch: int) -> str:
         """Rename the active log to ``<name>.<epoch>``; never overwrites."""
-        dst = f"{self._active}.{int(epoch):010d}"
+        dst = self.rotated_name(epoch)
         src_q, dst_q = self._path(self._active), self._path(dst)
         self._run(f"test ! -e {dst_q} && mv -- {src_q} {dst_q}")
         return dst
