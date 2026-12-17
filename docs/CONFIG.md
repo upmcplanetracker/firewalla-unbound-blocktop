@@ -150,6 +150,8 @@ Conditions: `stale`, `breaker` (circuit breaker open), `rotation` (checksum mism
 
 ## Keys
 
+The header's `next:` is the next scheduled pull with a countdown, e.g. `next: 11:00 (12 m)`; on another day it says `tomorrow 00:15 (45 m)` or `Dec 19 04:00 (42 h 0 m)`, and `(due)` once it is overdue. A key shown in the footer lights up for a moment when you press it.
+
 | Key | Action |
 |---|---|
 | `1` … `6` / `Tab` | Domains · Clients (blocks per device, `CLIENTS=on`) · TLDs · Health · New (first blocked in the last `NEW_WINDOW_HOURS`) · Lists (blocks per blocklist) |

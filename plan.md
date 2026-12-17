@@ -409,3 +409,8 @@ Branch `fix/boundary-hardening`. Audit of every external boundary (SSH/remote fi
 - **ACL copytruncate:** Firewalla rotates `/alog/dnsmasq-acl.log` by copy + truncate (current file keeps inode 2, `.1` is new; verified 2026-12-17). blocktop only handled rename rotation: lines written between its last read and the rotation were never read ("unknown client"; a block at 1797518440 had its ACL line, with MAC, in `.1`), and once the emptied file regrew past the old offset its start was skipped. Now a 256-byte head hash detects it and the rest is read from `.1`.
 - **Exact second first:** a block matches the device that asked in the same second; ±1 s only as fallback (fewer "several clients").
 - **Docs:** stale "v2" notes (lists and Firewalla names exist), missing ACL/Redis commands in FIREWALLA.md, schema v5, ACL retention wording, RPZ note aligned with firewalla-huge-blocklists (RPZ lists are converted to local-zone files, so they are attributed today).
+
+## 33. Header countdown, footer key flash (v1.2.5)
+Branch `feat/next-countdown-key-flash` (on top of §32).
+- Header `next:` showed only `HH:MM`, so a pull after midnight looked like today. Now `HH:MM (12 m)`, `tomorrow HH:MM (…)`, `Dec 19 HH:MM (…)`, `(due)` when overdue; minutes round up (never `0 m`), `h m` from an hour on.
+- Footer feedback: every key binding runs through `App.run_action`; the matching `FooterKey` on the current screen gets `-pressed` (accent background) for 0.6 s. Hidden bindings (`1`–`6`, Tab) have no footer entry and don't flash.

@@ -7,6 +7,7 @@ import csv
 import json
 import re
 from collections import Counter
+from collections.abc import Mapping
 from datetime import datetime
 from typing import ClassVar, cast
 from zoneinfo import ZoneInfo
@@ -15,14 +16,17 @@ from rich.cells import cell_len
 from rich.style import Style
 from rich.text import Text
 from textual import events, on
+from textual.actions import ActionParseResult
 from textual.app import App, ComposeResult
 from textual.binding import Binding, BindingType
 from textual.containers import Grid, Vertical, VerticalScroll
 from textual.content import Content
 from textual.css.query import NoMatches
+from textual.dom import DOMNode
 from textual.screen import ModalScreen, Screen
 from textual.timer import Timer
 from textual.widgets import ContentSwitcher, DataTable, Footer, Input, Sparkline, Static
+from textual.widgets._footer import FooterKey  # not re-exported by textual.widgets
 
 from blocktop import clients
 from blocktop.allow import allow_commands
@@ -39,9 +43,12 @@ from blocktop.ui.data import (
     collapse,
     count_cell,
     fmt_local,
+    fmt_next,
     wrap,
 )
 from blocktop.windows import human_span
+
+KEY_FLASH_SECONDS = 0.6  # how long a pressed key's footer entry stays lit
 
 PULL_WAIT_SECONDS = 60  # how long `r` waits for the daemon before giving up
 PULL_KEY_COOLDOWN = 5.0  # `r` presses within this many seconds are ignored (daemon gap is 5 s)
@@ -257,7 +264,7 @@ def header_text(reader: Reader, width: int | None = None) -> Text:
         name,
         Text(fmt_local(now, cfg.tz, "%Y-%m-%d %H:%M:%S %Z")),
         pull,
-        Text(f"next: {fmt_local(st.next_pull, cfg.tz, '%H:%M')}"),
+        Text(f"next: {fmt_next(st.next_pull, now, cfg.tz)}"),
         status,
     ]
     if st.stale:
@@ -666,6 +673,9 @@ class BlocktopApp(App[None]):
     FooterKey { border-left: solid $foreground 30%; }
     FooterKey:first-of-type { border-left: none; }
     FooterKey.-command-palette { border-left: vkey $foreground 20%; }
+    /* A pressed key's footer entry lights up briefly (see run_action). */
+    FooterKey.-pressed { background: $accent; color: $text; text-style: bold; }
+    FooterKey.-pressed .footer-key--key { background: $accent; }
     """
     BINDINGS: ClassVar[list[BindingType]] = [
         Binding("q", "quit", "Quit"),
@@ -688,6 +698,25 @@ class BlocktopApp(App[None]):
         Binding("tab", "next_view", "Next view", show=False),
         Binding("escape", "clear_filter", "Clear", show=False),
     ]
+
+    async def run_action(
+        self,
+        action: str | ActionParseResult,
+        default_namespace: DOMNode | None = None,
+        namespaces: Mapping[str, DOMNode] | None = None,
+    ) -> bool:
+        """Every key binding runs through here: light up its footer entry, then run it."""
+        if isinstance(action, str):
+            self._bt_flash_key(action)
+        return await super().run_action(action, default_namespace, namespaces)
+
+    def _bt_flash_key(self, action: str) -> None:
+        """Highlight the footer entry for ``action`` on the current screen for a moment."""
+        keys = [k for k in self.screen.query(FooterKey) if k.action == action]
+        for key in keys:
+            key.add_class("-pressed")
+        if keys:
+            self.set_timer(KEY_FLASH_SECONDS, lambda: [k.remove_class("-pressed") for k in keys])
 
     def __init__(self, cfg: Config) -> None:
         super().__init__()

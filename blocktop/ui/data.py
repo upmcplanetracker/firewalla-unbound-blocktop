@@ -72,6 +72,26 @@ def count_cell(n: int, prev: int | None) -> Text:
     return cell
 
 
+def fmt_next(ts: int | None, now: int, tz: ZoneInfo) -> str:
+    """``14:00 (12 m)``; ``tomorrow 00:15 (52 m)`` or ``Dec 19 04:00 (1 h 5 m)`` on another
+    local day; ``(due)`` once the time has passed. ``—`` if unknown."""
+    if not ts:
+        return "—"
+    when = datetime.fromtimestamp(ts, tz)
+    days = (when.date() - datetime.fromtimestamp(now, tz).date()).days
+    clock = f"{when:%H:%M}"
+    if days == 1:
+        clock = f"tomorrow {clock}"
+    elif days:
+        clock = f"{when:%b} {when.day} {clock}"
+    left = ts - now
+    if left <= 0:
+        return f"{clock} (due)"
+    minutes = (left + 59) // 60  # never "0 m" while time is still left
+    eta = f"{minutes} m" if minutes < 60 else f"{minutes // 60} h {minutes % 60} m"
+    return f"{clock} ({eta})"
+
+
 def fmt_local(ts: int | None, tz: ZoneInfo, pattern: str = "%Y-%m-%d %H:%M %Z") -> str:
     """Format epoch seconds in the display time zone."""
     if not ts:

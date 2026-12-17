@@ -95,3 +95,9 @@ Done: v1 (§12/§14), v1.1 (§15), v1.2 (§16). Current: plan.md §18. Branch: `
 - [x] tests + ruff/mypy
 - [x] docs (this repo + firewalla-huge-blocklists)
 - [ ] PR → `main`
+
+## §33 header countdown + key flash (v1.2.5)
+- [x] `fmt_next` (date when not today, countdown), header
+- [x] footer flash via `run_action`, CSS
+- [x] tests, CONFIG.md
+- [ ] PR → `main` (after #40)
