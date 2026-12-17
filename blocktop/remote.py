@@ -310,6 +310,25 @@ class Remote:
             found.append(RemoteFile(int(parts[0]), int(parts[1]), path) if ok else None)
         return found[0], found[1]
 
+    def acl_heads(self, length: int) -> tuple[str | None, str | None]:
+        """sha256 of the first ``length`` bytes of ``(ACL_LOG, ACL_LOG.1)``; ``None`` if missing.
+
+        Tells a file emptied in place (logrotate ``copytruncate``: same inode, new content)
+        from one that just grew, and finds the copy of the old content in ``.1``.
+        """
+        paths = [self.cfg.acl_log, f"{self.cfg.acl_log}.1"]
+        cmd = "; ".join(
+            f"if test -f {shlex.quote(p)}; then head -c {int(length)} -- {shlex.quote(p)}"
+            " | sha256sum; else echo -; fi"
+            for p in paths
+        )
+        lines = self._run(f"set -o pipefail; {cmd}").decode("utf-8", "replace").splitlines()
+        heads: list[str | None] = []
+        for line in [*lines, "-", "-"][:2]:
+            digest = line.split()[0] if line.strip() else "-"
+            heads.append(digest if len(digest) == 64 else None)
+        return heads[0], heads[1]
+
     def read_acl(self, suffix: str, inode: int, offset: int, length: int, out: BinaryIO) -> None:
         """Stream ``[offset, offset+length)`` of ``ACL_LOG<suffix>`` if it is still ``inode``.
 

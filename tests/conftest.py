@@ -94,6 +94,16 @@ class Env:
         self.acl.rename(old)
         self.acl.touch()
 
+    def acl_copytruncate(self) -> None:
+        """Like Firewalla's real logrotate (``copytruncate``): current is copied to a new ``.1``
+        (old ``.1`` → ``.2``), then emptied in place; the current file keeps its inode."""
+        old = self.acl.with_name(self.acl.name + ".1")
+        if old.exists():
+            old.rename(self.acl.with_name(self.acl.name + ".2"))
+        old.write_bytes(self.acl.read_bytes())
+        with self.acl.open("r+b") as fh:
+            fh.truncate(0)
+
     def conn(self):  # type: ignore[no-untyped-def]
         return store.connect_rw(self.cfg.db_path)
 

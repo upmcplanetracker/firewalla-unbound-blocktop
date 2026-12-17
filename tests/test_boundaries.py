@@ -457,3 +457,74 @@ def test_old_placeholder_client_is_dropped_and_shown_unknown(make_env) -> None: 
     assert store.client_macs(conn) == [MAC1]
     assert clients.label(env.cfg, NO_MAC) == "unknown client"
     assert not clients.is_device(NO_MAC)
+
+
+# ------------------------------- ACL log rotated with copytruncate (Firewalla's way)
+
+
+def _acl_rows(conn) -> list[str]:  # type: ignore[no-untyped-def]
+    return sorted(r[0] for r in conn.execute("SELECT domain FROM acl_events"))
+
+
+def _acl_poll(env, conn) -> acl.AclStats:  # type: ignore[no-untyped-def]
+    return acl.poll(conn, Remote(env.cfg, local_prefix()), env.cfg, int(env.clock.now))
+
+
+@pytest.mark.parametrize("regrown", [False, True])
+def test_acl_copytruncate_reads_the_rest_from_dot1(make_env, regrown) -> None:  # type: ignore[no-untyped-def]
+    env = make_env(CLIENTS="on")
+    conn = env.conn()
+    env.puller(conn)  # RUN_DIR
+    env.acl_append(acl_line(T0, "a.example", MAC1))
+    _acl_poll(env, conn)
+    inode = env.acl.stat().st_ino
+    env.acl_append(acl_line(T0 + 1, "b.example", MAC1))  # written after the poll …
+    env.acl_copytruncate()  # … then copied to .1 and emptied in place
+    assert env.acl.stat().st_ino == inode
+    after = [acl_line(T0 + 2, "c.example", MAC1)]
+    if regrown:  # past the old read position: used to skip the start silently
+        after += [acl_line(T0 + 3, f"d{i}.example", MAC1) for i in range(3)]
+    env.acl_append("".join(after))
+    stats = _acl_poll(env, conn)
+    assert not stats.gap
+    expected = ["a.example", "b.example", "c.example"]
+    expected += [f"d{i}.example" for i in range(3)] if regrown else []
+    assert _acl_rows(conn) == expected
+    assert _acl_poll(env, conn).rows == 0  # nothing read twice
+
+
+def test_acl_two_copytruncates_between_polls_is_a_gap(make_env) -> None:  # type: ignore[no-untyped-def]
+    env = make_env(CLIENTS="on")
+    conn = env.conn()
+    env.puller(conn)
+    env.acl_append(acl_line(T0, "a.example", MAC1))
+    _acl_poll(env, conn)
+    env.acl_append(acl_line(T0 + 1, "lost.example", MAC1))
+    env.acl_copytruncate()
+    env.acl_append(acl_line(T0 + 2, "lost2.example", MAC1))
+    env.acl_copytruncate()  # .1 no longer starts like the file we were reading
+    env.acl_append(acl_line(T0 + 3, "c.example", MAC1))
+    assert _acl_poll(env, conn).gap
+    assert _acl_rows(conn) == ["a.example", "c.example"]
+
+
+def test_block_after_copytruncate_gets_its_device(make_env) -> None:  # type: ignore[no-untyped-def]
+    env = make_env(CLIENTS="on", CLIENT_NAMES_FIREWALLA="off")
+    conn = env.conn()
+    p = env.puller(conn)
+    env.acl_append(acl_line(T0, "warmup.example", MAC1))
+    p.pull()
+    env.acl_append(acl_line(T0 + 5, "beacons.example", MAC2))
+    env.acl_copytruncate()
+    env.append(block_line(T0 + 5, "beacons.example"))
+    p.pull()
+    assert dict(store.top_clients(conn, 0, 10)) == {MAC2: 1}  # was '?' before
+
+
+def test_exact_second_beats_a_neighbour(make_env) -> None:  # type: ignore[no-untyped-def]
+    env = make_env(CLIENTS="on", CLIENT_NAMES_FIREWALLA="off")
+    env.acl_append(acl_line(T0, "x.example", MAC1) + acl_line(T0 + 1, "x.example", MAC2))
+    env.append(block_line(T0, "x.example"))
+    conn = env.conn()
+    env.puller(conn).pull()
+    assert dict(store.top_clients(conn, 0, 10)) == {MAC1: 1}  # was "several clients"

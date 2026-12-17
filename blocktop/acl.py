@@ -20,6 +20,7 @@ the lines in between are gone (a *gap*): counted, logged and shown in Health.
 
 from __future__ import annotations
 
+import hashlib
 import ipaddress
 import logging
 import re
@@ -42,6 +43,7 @@ _ACL = re.compile(
 )
 _NAME = re.compile(r"[a-z0-9_-]+(\.[a-z0-9_-]+)*")
 _T = TypeVar("_T")
+HEAD_BYTES = 256  # start of the tracked file, hashed to notice it was emptied in place
 
 
 @dataclass(slots=True)
@@ -176,6 +178,33 @@ def _plan(
     return ([(old, 0, True)] if old else []) + [(cur, 0, False)], True
 
 
+def _decode_head(value: str | None) -> tuple[int, str]:
+    length, _, digest = (value or "").partition(":")
+    return (int(length) if length.isdigit() else 0), digest
+
+
+def _plan_truncated(
+    remote: Remote, cur: RemoteFile, old: RemoteFile | None, offset: int, head: str | None
+) -> tuple[list[tuple[RemoteFile, int, bool]], bool] | None:
+    """The plan when the tracked file is still ``cur``'s inode but was emptied in place
+    (Firewalla rotates the ACL log with logrotate ``copytruncate``), else ``None``.
+
+    The old content, up to the rotation, is then the copy in ``.1``: finish it from
+    ``offset`` before reading ``cur`` from the start. Without this the lines between the
+    last read and the rotation were never read (their blocks showed as unknown client),
+    and once ``cur`` had regrown past ``offset`` its first lines were skipped unnoticed.
+    """
+    head_len, digest = _decode_head(head)
+    if not head_len:
+        return None
+    cur_head, old_head = remote.acl_heads(head_len)
+    if cur_head == digest and cur.size >= offset:
+        return None  # same content, just grown
+    if old is not None and old_head == digest and old.size >= offset:
+        return [(old, offset, True), (cur, 0, False)], False
+    return [(cur, 0, False)], True
+
+
 def poll(conn: sqlite3.Connection, remote: Remote, cfg: Config, now: int) -> AclStats:
     """Read new ACL lines into ``acl_events`` / ``clients``. Raises :class:`RemoteError`."""
     stats = AclStats()
@@ -184,7 +213,12 @@ def poll(conn: sqlite3.Connection, remote: Remote, cfg: Config, now: int) -> Acl
         raise RemoteError("acl", f"{cfg.acl_log} not found")
     inode = int(store.meta_get(conn, "acl_inode", "0") or 0)
     offset = int(store.meta_get(conn, "acl_offset", "0") or 0)
-    plan, stats.gap = _plan(cur, old, inode, offset)
+    truncated = (
+        _plan_truncated(remote, cur, old, offset, store.meta_get(conn, "acl_head"))
+        if inode and inode == cur.inode
+        else None
+    )
+    plan, stats.gap = truncated or _plan(cur, old, inode, offset)
     resolver = NoMacResolver(remote, cfg)
     if stats.gap:
         gaps = int(store.meta_get(conn, "acl_gaps", "0") or 0) + 1
@@ -200,7 +234,7 @@ def poll(conn: sqlite3.Connection, remote: Remote, cfg: Config, now: int) -> Acl
         if final:
             # Done with the rotated file (or it moved on to .2.gz): continue from the
             # current file.
-            store.meta_set(conn, acl_inode=cur.inode, acl_offset=0)
+            store.meta_set(conn, acl_inode=cur.inode, acl_offset=0, acl_head=None)
         if pos is None:
             # The current file was rotated mid-read: keep the position _read committed for
             # its inode, so the next poll resumes it from .1 instead of re-reading it all.
@@ -247,9 +281,13 @@ def _read(
                 cut = len(data) - 1  # absurd line longer than a chunk: drop it as garbage
             data = data[: cut + 1]
         rows = resolver.resolve(parse_chunk(data, stats))
+        head: dict[str, object] = {}
+        if pos == 0 and not final:  # start of the current file: remember what it begins with
+            first = data[:HEAD_BYTES]
+            head["acl_head"] = f"{len(first)}:{hashlib.sha256(first).hexdigest()}"
         pos += len(data)
         stats.bytes += len(data)
-        store.acl_commit(conn, rows, now, acl_inode=f.inode, acl_offset=pos)
+        store.acl_commit(conn, rows, now, acl_inode=f.inode, acl_offset=pos, **head)
         if end:
             break
     return pos

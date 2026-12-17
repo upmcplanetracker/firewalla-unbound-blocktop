@@ -1085,17 +1085,24 @@ def acl_commit(conn: sqlite3.Connection, rows: Sequence[AclRow], now: int, **met
 
 
 def resolve_client(conn: sqlite3.Connection, domain: str, ts: int) -> str:
-    """The device behind a block: its MAC, :data:`CLIENT_SEVERAL` or :data:`CLIENT_UNKNOWN`."""
-    macs = [
-        str(m)
-        for (m,) in conn.execute(
-            "SELECT DISTINCT mac FROM acl_events WHERE domain=? AND ts BETWEEN ? AND ? LIMIT 2",
-            (domain, ts - ACL_MATCH_SECONDS, ts + ACL_MATCH_SECONDS),
-        )
-    ]
-    if not macs:
-        return CLIENT_UNKNOWN
-    return macs[0] if len(macs) == 1 else CLIENT_SEVERAL
+    """The device behind a block: its MAC, :data:`CLIENT_SEVERAL` or :data:`CLIENT_UNKNOWN`.
+
+    The ACL line and the Unbound line share the epoch second, so a device that asked in
+    that exact second wins; ``± ACL_MATCH_SECONDS`` is only the fallback (a second boundary
+    between the two logs). Before, a neighbour asking one second earlier or later made the
+    block "several clients".
+    """
+    for lo, hi in ((ts, ts), (ts - ACL_MATCH_SECONDS, ts + ACL_MATCH_SECONDS)):
+        macs = [
+            str(m)
+            for (m,) in conn.execute(
+                "SELECT DISTINCT mac FROM acl_events WHERE domain=? AND ts BETWEEN ? AND ? LIMIT 2",
+                (domain, lo, hi),
+            )
+        ]
+        if macs:
+            return macs[0] if len(macs) == 1 else CLIENT_SEVERAL
+    return CLIENT_UNKNOWN
 
 
 def top_clients(
