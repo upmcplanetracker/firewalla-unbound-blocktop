@@ -418,5 +418,8 @@ Branch `feat/next-countdown-key-flash`; also carries the §32 client fixes that 
 ## 34. Toggle state in the footer (v1.2.6)
 Branch `feat/pause-indicator`. Pause, Group and Expand gave no lasting sign of their state (only a small `PAUSED` in the view bar). Now their footer entries stay lit (`-on`, yellow) while on; Expand only while grouped. A `ToggleFooter` re-applies it whenever the footer rebuilds its entries (otherwise the highlight was lost after mount). The header gets a `⏸ PAUSED (p)` badge after the name.
 
-## 35. `esc Back` on the filter (v1.2.7)
+## 35. Filter `esc Back`, palette shortcuts (v1.2.7)
 Branch `feat/filter-esc-back`. The `/` filter box gave no hint how to leave it (Esc worked, but its binding was hidden). The box is now a `FilterInput` whose own `escape` binding (`app.clear_filter`, "Back") shows first in the footer while it has focus, like Help's `esc Exit`. The Live window's filter already showed `esc Back`.
+- Maximize (palette) had no visible way back: while a widget is maximized the footer shows `esc Back` first (`check_action` hides it otherwise, so Esc still clears the filter).
+- `^k` toggles the keys panel (palette → Keys), first in the footer, lit while shown. `^f` toggles maximize, lit while maximized; `^m` is impossible (Ctrl+M is Enter in terminals).
+- Palette: Screenshot removed (writes an SVG inside the container; in the web UI it opened a blank tab and printed terminal codes), Quit removed (`q`).
