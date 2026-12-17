@@ -246,8 +246,11 @@ def join_parts(parts: list[Text], width: int | None = None, sep: str = SEP) -> T
     return out
 
 
-def header_text(reader: Reader, width: int | None = None) -> Text:
-    """Status header; wraps between ``│`` items when ``width`` is too narrow for one line."""
+def header_text(reader: Reader, width: int | None = None, *, paused: bool = False) -> Text:
+    """Status header; wraps between ``│`` items when ``width`` is too narrow for one line.
+
+    ``paused``: a ``⏸ PAUSED`` badge right after the name, where it can't be missed.
+    """
     cfg, st, now = reader.cfg, reader.status(), reader.now()
     name = Text(" blocktop ", style="bold reverse")
     name.append(f"  {cfg.fw_name} ({cfg.fw_host})", style="bold")
@@ -262,6 +265,7 @@ def header_text(reader: Reader, width: int | None = None) -> Text:
     status.append(st.status, style=STATUS_STYLE.get(st.status, "yellow"))
     parts = [
         name,
+        *([Text(" ⏸ PAUSED (p) ", style="bold black on yellow")] if paused else []),
         Text(fmt_local(now, cfg.tz, "%Y-%m-%d %H:%M:%S %Z")),
         pull,
         Text(f"next: {fmt_next(st.next_pull, now, cfg.tz)}"),
@@ -648,6 +652,18 @@ class _Rows:
             table.add_row(*cells, height=height, key=key)
 
 
+class ToggleFooter(Footer):
+    """Footer of the main screen: re-lights the toggles that are on (Pause, Group, Expand)
+    each time it rebuilds its entries, which would otherwise drop the highlight."""
+
+    async def recompose(self) -> None:
+        """Rebuild the entries, then mark the active toggles."""
+        await super().recompose()
+        mark = getattr(self.app, "_bt_mark_toggle_keys", None)
+        if mark is not None:
+            mark()
+
+
 class BlocktopApp(App[None]):
     """Dashboard application."""
 
@@ -676,6 +692,9 @@ class BlocktopApp(App[None]):
     /* A pressed key's footer entry lights up briefly (see run_action). */
     FooterKey.-pressed { background: $accent; color: $text; text-style: bold; }
     FooterKey.-pressed .footer-key--key { background: $accent; }
+    /* Toggles that are on stay lit: Pause (yellow, like the header badge), Group, Expand. */
+    FooterKey.-on { background: $warning; color: $background; text-style: bold; }
+    FooterKey.-on .footer-key--key { background: $warning; color: $background; }
     """
     BINDINGS: ClassVar[list[BindingType]] = [
         Binding("q", "quit", "Quit"),
@@ -773,7 +792,7 @@ class BlocktopApp(App[None]):
             with Vertical(id="lists"):
                 yield Static(id="lists-summary")
                 yield DataTable(id="lists-table", cursor_type="row", zebra_stripes=True)
-        yield Footer()
+        yield ToggleFooter()
 
     def on_mount(self) -> None:
         """Build columns and start timers."""
@@ -811,7 +830,10 @@ class BlocktopApp(App[None]):
         # Timers can fire while the app is tearing down its screens: skip, don't crash.
         with contextlib.suppress(NoMatches):
             width = self._bt_width or self.size.width or None
-            self.query_one("#status", Static).update(header_text(self.reader, width))
+            self.query_one("#status", Static).update(
+                header_text(self.reader, width, paused=self.paused)
+            )
+        self._bt_mark_toggle_keys()
 
     def _bt_auto_refresh(self) -> None:
         if not self.paused:
@@ -828,6 +850,7 @@ class BlocktopApp(App[None]):
             views.append(f"  filter: {self.filter}", style="cyan")
         add_github_link(views, self._bt_width or self.size.width)
         self.query_one("#views", Static).update(views)
+        self._bt_mark_toggle_keys()
         self.query_one("#legend", Static).display = self.view in {"domains", "tlds"}
         if self.view in {"domains", "tlds"} or (
             self.view == "clients" and self.cfg.clients_enabled
@@ -1256,6 +1279,20 @@ class BlocktopApp(App[None]):
         """Toggle auto-refresh."""
         self.paused = not self.paused
         self.refresh_data()
+
+    def _bt_mark_toggle_keys(self) -> None:
+        """Light the footer entries of toggles that are on: Pause while paused, Group while
+        grouped by site, Expand while every site is expanded (only meaningful grouped).
+        Re-applied on every refresh and header tick, because the footer rebuilds its
+        entries whenever the bindings change."""
+        on = {
+            "pause": self.paused,
+            "group": self.grouped,
+            "expand": self.grouped and self._bt_all_open,
+        }
+        for key in self.screen.query(FooterKey):
+            if key.action in on:
+                key.set_class(on[key.action], "-on")
 
     def action_help(self) -> None:
         """Show help."""

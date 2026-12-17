@@ -53,3 +53,48 @@ async def test_pressed_key_lights_up_in_footer(make_env) -> None:  # type: ignor
         await asyncio.sleep(KEY_FLASH_SECONDS + 0.3)
         await pilot.pause()
         assert not [k for k in app.screen.query(FooterKey) if k.has_class("-pressed")]
+
+
+async def test_pause_is_shown_until_resumed(make_env) -> None:  # type: ignore[no-untyped-def]
+    env = make_env()
+    env.conn().close()
+    app = BlocktopApp(env.cfg)
+
+    def pause_lit() -> bool:
+        return any(k.has_class("-on") for k in app.screen.query(FooterKey) if k.action == "pause")
+
+    def header() -> str:
+        return str(app.query_one("#status").render())
+
+    async with app.run_test(size=(160, 40)) as pilot:
+        await pilot.pause()
+        assert not pause_lit() and "PAUSED" not in header()
+        await pilot.press("p")
+        await asyncio.sleep(KEY_FLASH_SECONDS + 0.3)  # outlasts the key-press flash
+        await pilot.pause()
+        assert pause_lit() and "⏸ PAUSED" in header()
+        await pilot.press("p")
+        await pilot.pause()
+        assert not pause_lit() and "PAUSED" not in header()
+
+
+async def test_group_and_expand_are_lit_while_on(make_env) -> None:  # type: ignore[no-untyped-def]
+    env = make_env()
+    env.conn().close()
+    app = BlocktopApp(env.cfg)
+
+    def lit() -> set[str]:
+        return {k.action for k in app.screen.query(FooterKey) if k.has_class("-on")}
+
+    async with app.run_test(size=(160, 40)) as pilot:
+        await pilot.pause()
+        assert lit() == {"group"}  # grouped by site is the default
+        await pilot.press("x")
+        await pilot.pause()
+        assert lit() == {"group", "expand"}
+        await pilot.press("g")  # flat list: nothing to expand
+        await pilot.pause()
+        assert lit() == set()
+        await pilot.press("g", "x")  # grouped again, collapsed again
+        await pilot.pause()
+        assert lit() == {"group"}
