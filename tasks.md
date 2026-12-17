@@ -100,4 +100,9 @@ Done: v1 (§12/§14), v1.1 (§15), v1.2 (§16). Current: plan.md §18. Branch: `
 - [x] `fmt_next` (date when not today, countdown), header
 - [x] footer flash via `run_action`, CSS
 - [x] tests, CONFIG.md
-- [ ] PR → `main` (#41)
+- [x] PR → `main` (#41, merged)
+
+## §34 toggle state in the footer (v1.2.6)
+- [x] Pause/Group/Expand lit while on (`ToggleFooter`), header `⏸ PAUSED`
+- [x] tests, CONFIG.md
+- [ ] PR → `main`

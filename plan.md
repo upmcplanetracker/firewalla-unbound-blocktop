@@ -414,3 +414,6 @@ Branch `fix/boundary-hardening`. Audit of every external boundary (SSH/remote fi
 Branch `feat/next-countdown-key-flash`; also carries the §32 client fixes that landed after the v1.2.4 merge (no-MAC rows, copytruncate, exact second).
 - Header `next:` showed only `HH:MM`, so a pull after midnight looked like today. Now `HH:MM (12 m)`, `tomorrow HH:MM (…)`, `Dec 19 HH:MM (…)`, `(due)` when overdue; minutes round up (never `0 m`), `h m` from an hour on.
 - Footer feedback: every key binding runs through `App.run_action`; the matching `FooterKey` on the current screen gets `-pressed` (accent background) for 0.6 s. Hidden bindings (`1`–`6`, Tab) have no footer entry and don't flash.
+
+## 34. Toggle state in the footer (v1.2.6)
+Branch `feat/pause-indicator`. Pause, Group and Expand gave no lasting sign of their state (only a small `PAUSED` in the view bar). Now their footer entries stay lit (`-on`, yellow) while on; Expand only while grouped. A `ToggleFooter` re-applies it whenever the footer rebuilds its entries (otherwise the highlight was lost after mount). The header gets a `⏸ PAUSED (p)` badge after the name.
