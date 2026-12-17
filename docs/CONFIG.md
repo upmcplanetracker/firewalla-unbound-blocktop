@@ -160,7 +160,10 @@ The header's `next:` is the next scheduled pull with a countdown, e.g. `next: 11
 | `t` | Blocklist tag on each domain in the flat Domains view (`g`) |
 | `r` | Pull now; stays on the current view and refreshes when the pull finishes. Extra presses are ignored while it is pending (and for 5 s) |
 | `L` | Open the Live window (last 5 minutes); pulls at once and follows. `f` stops or restarts, `r` pulls now |
-| `/` | Filter by domain substring (`Esc` clears it) |
+| `/` | Filter by domain substring; the footer shows `esc Back`, which closes and clears it |
+| `^k` | Show / hide the keys panel on the right (lit while shown); same as command palette → Keys |
+| `^f` | Maximize the focused panel / restore it (lit while maximized; `esc Back` also restores). Not `^m`: terminals send Ctrl+M as Enter |
+| `^p` | Command palette (Theme, Keys, Maximize/Minimize). Quit is `q`; Screenshot is removed (it doesn't work in the container) |
 | Trend marks (legend under the columns; `?` explains every symbol) | Next to each count: `▲` at least 25% more than the previous period of the same length, `▼` at least 20% fewer, `★` none before. Shown only once the database holds that whole previous period |
 | `x` | Expand / collapse every site into a subdomain tree (default: collapsed to the registrable site, e.g. `doubleclick.net`) |
 | `g` | Group by site / flat list of full domains |

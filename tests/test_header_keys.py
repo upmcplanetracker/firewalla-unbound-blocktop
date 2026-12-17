@@ -98,3 +98,112 @@ async def test_group_and_expand_are_lit_while_on(make_env) -> None:  # type: ign
         await pilot.press("g", "x")  # grouped again, collapsed again
         await pilot.pause()
         assert lit() == {"group"}
+
+
+async def test_filter_shows_esc_back_first(make_env) -> None:  # type: ignore[no-untyped-def]
+    env = make_env()
+    env.conn().close()
+    app = BlocktopApp(env.cfg)
+
+    def footer() -> list[tuple[str, str]]:
+        return [(k.key_display, k.description) for k in app.screen.query(FooterKey)]
+
+    async with app.run_test(size=(160, 40)) as pilot:
+        await pilot.pause()
+        assert ("esc", "Back") not in footer()
+        await pilot.press("slash", "a")
+        await pilot.pause()
+        assert footer()[0] == ("esc", "Back")  # bottom-left, like Help's "esc Exit"
+        assert app.filter == "a"
+        await pilot.press("escape")
+        await pilot.pause()
+        assert app.filter == "" and not app.query_one("#filter").display
+        assert ("esc", "Back") not in footer()
+
+
+async def test_maximize_shows_esc_back(make_env) -> None:  # type: ignore[no-untyped-def]
+    env = make_env()
+    env.conn().close()
+    app = BlocktopApp(env.cfg)
+
+    def footer() -> list[str]:
+        return [f"{k.key_display} {k.description}" for k in app.screen.query(FooterKey)]
+
+    async with app.run_test(size=(160, 40)) as pilot:
+        await pilot.pause()
+        assert "esc Back" not in footer()
+        app.screen.action_maximize()  # what the palette's Maximize does
+        await pilot.pause()
+        assert app.screen.maximized is not None
+        assert footer()[0] == "esc Back"
+        await pilot.press("escape")
+        await pilot.pause()
+        assert app.screen.maximized is None
+        assert "esc Back" not in footer()
+
+
+async def test_ctrl_k_toggles_keys_panel(make_env) -> None:  # type: ignore[no-untyped-def]
+    env = make_env()
+    env.conn().close()
+    app = BlocktopApp(env.cfg)
+
+    def keys_key() -> FooterKey:
+        return next(k for k in app.screen.query(FooterKey) if k.action == "toggle_keys")
+
+    async with app.run_test(size=(160, 40)) as pilot:
+        await pilot.pause()
+        first = next(iter(app.screen.query(FooterKey)))
+        assert (first.key_display, first.description) == ("^k", "Keys")  # bottom-left
+        await pilot.press("ctrl+k")
+        await pilot.pause()
+        assert app.screen.query("HelpPanel") and keys_key().has_class("-on")
+        await pilot.press("ctrl+k")
+        await pilot.pause()
+        assert not app.screen.query("HelpPanel") and not keys_key().has_class("-on")
+
+
+async def test_palette_has_no_screenshot(make_env) -> None:  # type: ignore[no-untyped-def]
+    env = make_env()
+    env.conn().close()
+    app = BlocktopApp(env.cfg)
+    async with app.run_test(size=(160, 40)) as pilot:
+        await pilot.pause()
+        titles = [c.title for c in app.get_system_commands(app.screen)]
+        assert "Screenshot" not in titles and "Quit" not in titles and "Keys" in titles
+
+
+async def test_esc_still_clears_filter_from_the_table(make_env) -> None:  # type: ignore[no-untyped-def]
+    env = make_env()
+    env.conn().close()
+    app = BlocktopApp(env.cfg)
+    async with app.run_test(size=(160, 40)) as pilot:
+        await pilot.pause()
+        await pilot.press("slash", "a", "b")
+        app.query_one("#tops DataTable").focus()  # filter applied, box no longer focused
+        await pilot.pause()
+        assert app.filter == "ab"
+        await pilot.press("escape")
+        await pilot.pause()
+        assert app.filter == ""
+
+
+async def test_ctrl_f_toggles_maximize(make_env) -> None:  # type: ignore[no-untyped-def]
+    env = make_env()
+    env.conn().close()
+    app = BlocktopApp(env.cfg)
+
+    def max_key() -> FooterKey:
+        return next(k for k in app.screen.query(FooterKey) if k.action == "toggle_maximize")
+
+    async with app.run_test(size=(160, 40)) as pilot:
+        await pilot.pause()
+        assert not max_key().has_class("-on")
+        await pilot.press("ctrl+f")
+        await pilot.pause()
+        assert app.screen.maximized is not None and max_key().has_class("-on")
+        await pilot.press("ctrl+f")
+        await pilot.pause()
+        assert app.screen.maximized is None and not max_key().has_class("-on")
+        await pilot.press("enter")  # Enter must never maximize (why not ^m)
+        await pilot.pause()
+        assert app.screen.maximized is None

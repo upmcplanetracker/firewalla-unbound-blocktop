@@ -105,4 +105,9 @@ Done: v1 (§12/§14), v1.1 (§15), v1.2 (§16). Current: plan.md §18. Branch: `
 ## §34 toggle state in the footer (v1.2.6)
 - [x] Pause/Group/Expand lit while on (`ToggleFooter`), header `⏸ PAUSED`
 - [x] tests, CONFIG.md
+- [x] PR → `main` (#42, merged)
+
+## §35 filter `esc Back`, palette shortcuts (v1.2.7)
+- [x] `FilterInput` with visible `escape` binding, test, CONFIG.md
+- [x] `esc Back` while maximized; `^k` keys panel; `^f` maximize; palette without Screenshot/Quit
 - [ ] PR → `main`

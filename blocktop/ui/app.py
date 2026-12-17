@@ -7,7 +7,7 @@ import csv
 import json
 import re
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from datetime import datetime
 from typing import ClassVar, cast
 from zoneinfo import ZoneInfo
@@ -17,7 +17,7 @@ from rich.style import Style
 from rich.text import Text
 from textual import events, on
 from textual.actions import ActionParseResult
-from textual.app import App, ComposeResult
+from textual.app import App, ComposeResult, SystemCommand
 from textual.binding import Binding, BindingType
 from textual.containers import Grid, Vertical, VerticalScroll
 from textual.content import Content
@@ -652,6 +652,18 @@ class _Rows:
             table.add_row(*cells, height=height, key=key)
 
 
+class FilterInput(Input):
+    """The ``/`` filter box: while it has focus the footer shows ``esc Back`` (closes and
+    clears it), like the Help screen's ``esc Exit``."""
+
+    BINDINGS: ClassVar[list[BindingType]] = [Binding("escape", "app.clear_filter", "Back")]
+
+
+# Palette commands removed: Screenshot writes an SVG inside the container (in the web UI it
+# opened a blank tab and printed terminal codes over the screen); Quit duplicates `q`.
+_HIDDEN_COMMANDS = frozenset({"Screenshot", "Quit"})
+
+
 class ToggleFooter(Footer):
     """Footer of the main screen: re-lights the toggles that are on (Pause, Group, Expand)
     each time it rebuilds its entries, which would otherwise drop the highlight."""
@@ -697,6 +709,12 @@ class BlocktopApp(App[None]):
     FooterKey.-on .footer-key--key { background: $warning; color: $background; }
     """
     BINDINGS: ClassVar[list[BindingType]] = [
+        # Only shown while a widget is maximized (command palette → Maximize); Esc then
+        # restores it, like Help's "esc Exit".
+        Binding("escape", "restore", "Back"),
+        Binding("ctrl+k", "toggle_keys", "Keys"),
+        # ^m would be Enter (terminals send the same byte), so full screen is ^f.
+        Binding("ctrl+f", "toggle_maximize", "Maximize"),
         Binding("q", "quit", "Quit"),
         Binding("r", "pull_now", "Pull now"),
         Binding("L", "live", "Live"),
@@ -763,7 +781,7 @@ class BlocktopApp(App[None]):
         yield Static(id="status")
         yield Static(id="views")
         yield Static(legend_text(), id="legend")
-        yield Input(placeholder="filter domains (substring)…", id="filter")
+        yield FilterInput(placeholder="filter domains (substring)…", id="filter")
         with ContentSwitcher(initial="tops", id="switch"):
             with Grid(id="tops"):
                 # Window set depends only on DAYS_KEEP_DATA: fixed for the process lifetime.
@@ -808,6 +826,8 @@ class BlocktopApp(App[None]):
         self.query_one("#tops DataTable", DataTable).focus()
         self._bt_apply_layout()
         self.set_interval(1, self._bt_tick_header)
+        # Footer shows/hides "esc Back" as soon as a widget is maximized or restored.
+        self.watch(self.screen, "maximized", self._bt_maximized_changed, init=False)
         self.set_interval(self.cfg.ui_refresh_seconds, self._bt_auto_refresh)
         self.refresh_data()
 
@@ -1280,12 +1300,51 @@ class BlocktopApp(App[None]):
         self.paused = not self.paused
         self.refresh_data()
 
+    def get_system_commands(self, screen: Screen[object]) -> Iterable[SystemCommand]:
+        """Textual's palette commands minus :data:`_HIDDEN_COMMANDS`."""
+        for command in super().get_system_commands(screen):
+            if command.title not in _HIDDEN_COMMANDS:
+                yield command
+
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        """``esc Back`` exists only while a widget is maximized; otherwise Esc falls through
+        to the hidden ``clear_filter`` binding."""
+        if action == "restore":
+            return self.screen.maximized is not None
+        return True
+
+    def _bt_maximized_changed(self, _value: object) -> None:
+        self.refresh_bindings()  # "esc Back" appears / goes
+        self._bt_mark_toggle_keys()  # "^f Maximize" lit while maximized
+
+    def action_restore(self) -> None:
+        """Restore the maximized widget (Textual also does this on Esc by itself)."""
+        self.screen.minimize()
+
+    def action_toggle_maximize(self) -> None:
+        """Maximize the focused widget, or restore it if one is maximized (``^f``)."""
+        if self.screen.maximized is not None:
+            self.screen.minimize()
+        else:
+            self.screen.action_maximize()
+        self.call_after_refresh(self._bt_mark_toggle_keys)
+
+    def action_toggle_keys(self) -> None:
+        """Show or hide the keys panel (command palette → Keys) with ``^k``."""
+        if self.screen.query("HelpPanel"):
+            self.action_hide_help_panel()
+        else:
+            self.action_show_help_panel()
+        self.call_after_refresh(self._bt_mark_toggle_keys)
+
     def _bt_mark_toggle_keys(self) -> None:
         """Light the footer entries of toggles that are on: Pause while paused, Group while
         grouped by site, Expand while every site is expanded (only meaningful grouped).
         Re-applied on every refresh and header tick, because the footer rebuilds its
         entries whenever the bindings change."""
         on = {
+            "toggle_keys": bool(self.screen.query("HelpPanel")),
+            "toggle_maximize": self.screen.maximized is not None,
             "pause": self.paused,
             "group": self.grouped,
             "expand": self.grouped and self._bt_all_open,
