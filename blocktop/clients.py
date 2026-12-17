@@ -42,7 +42,7 @@ _SPECIAL_LABELS = {
     CLIENT_SEVERAL: SEVERAL_LABEL,
     CLIENT_UNKNOWN: UNKNOWN_LABEL,
     CLIENT_FIREWALLA: FIREWALLA_LABEL,
-    # dnsmasq's "no MAC" placeholder, stored as a device before v1.2.4
+    # dnsmasq's "no MAC" placeholder, stored as a device before v1.2.5
     **dict.fromkeys(PLACEHOLDER_MACS, UNKNOWN_LABEL),
 }
 BEFORE_LABEL = "before client tracking"

@@ -75,7 +75,7 @@ What the Clients view shows:
 - **several clients**: two or more devices asked for the same name in the same second (a device one second off no longer counts when another asked in that exact second).
 - **this Firewalla**: the Firewalla's own lookups. dnsmasq logs them without a MAC (`ff:ff:ff:ff:ff:ff`); blocktop recognises its addresses (`ip -o addr show`, read-only).
 - **An IP instead of a name**: dnsmasq logged the query without a MAC (often a phone's temporary IPv6 address). blocktop first asks Firewalla's device list which device has that address (`CLIENT_NAMES_FIREWALLA=on`) and shows that device; only if Firewalla doesn't know it either is the bare address shown. Name the network with `CLIENT_NETWORKS`.
-- **unknown client**: no ACL line matched. Usually a gap: the lines were rotated away before blocktop read them (Health counts gaps). Firewalla rotates the ACL log by copying it to `.1` and emptying it in place; blocktop reads the rest from `.1` (before v1.2.4 those lines were lost, which made many blocks unknown). It can also mean the ACL log could not be read.
+- **unknown client**: no ACL line matched. Usually a gap: the lines were rotated away before blocktop read them (Health counts gaps). Firewalla rotates the ACL log by copying it to `.1` and emptying it in place; blocktop reads the rest from `.1` (before v1.2.5 those lines were lost, which made many blocks unknown). It can also mean the ACL log could not be read.
 - **before client tracking**: blocks from before the first ACL line blocktop read.
 - An IP: a device that queried Unbound directly, not through dnsmasq.
 
