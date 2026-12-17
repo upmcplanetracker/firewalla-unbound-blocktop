@@ -75,3 +75,8 @@ Done: v1 (§12/§14), v1.1 (§15), v1.2 (§16). Current: plan.md §18. Branch: `
 - [x] optional `docker/login-action` before QEMU/Buildx, actionlint
 - [ ] secrets `DOCKERHUB_USERNAME`, `DOCKERHUB_TOKEN` (Eric)
 - [ ] PR → `main`
+
+## §31 narrow header + wording
+- [x] header/live header wrap only between `│` items (`join_parts`, width-aware), tests
+- [x] New view: "until there are more"
+- [ ] PR → `main`
