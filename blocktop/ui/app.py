@@ -214,25 +214,55 @@ def qstats_lines(qs: QueryStats | None, status: str | None) -> list[str]:
     ]
 
 
-def header_text(reader: Reader) -> Text:
-    """Single-line status header."""
+SEP = "  │ "
+
+
+def join_parts(parts: list[Text], width: int | None = None, sep: str = SEP) -> Text:
+    """Join header items with ``sep``, breaking lines only between items.
+
+    With ``width`` (terminal cells), an item that would overflow the line starts a new
+    line (indented one space) instead of letting the terminal split it mid-item.
+    Without ``width`` everything stays on one line.
+    """
+    out = Text()
+    line = 0
+    for i, part in enumerate(parts):
+        if i:
+            if width and line + cell_len(sep) + part.cell_len > width:
+                out.append("\n ")
+                line = 1
+            else:
+                out.append(sep)
+                line += cell_len(sep)
+        out.append_text(part)
+        line += part.cell_len
+    return out
+
+
+def header_text(reader: Reader, width: int | None = None) -> Text:
+    """Status header; wraps between ``│`` items when ``width`` is too narrow for one line."""
     cfg, st, now = reader.cfg, reader.status(), reader.now()
-    t = Text()
-    t.append(" blocktop ", style="bold reverse")
-    t.append(f"  {cfg.fw_name} ({cfg.fw_host})  │", style="bold")
-    t.append(f"  {fmt_local(now, cfg.tz, '%Y-%m-%d %H:%M:%S %Z')}")
-    t.append("  │ last pull: ")
+    name = Text(" blocktop ", style="bold reverse")
+    name.append(f"  {cfg.fw_name} ({cfg.fw_host})", style="bold")
+    pull = Text("last pull: ")
     if st.last_success:
         ok = st.status not in {"failed", "breaker-open", "disk-low"}
-        t.append(f"{fmt_local(st.last_success, cfg.tz)} ({ago(st.last_success, now)}) ")
-        t.append("✔" if ok else "✘", style="green" if ok else "red")
+        pull.append(f"{fmt_local(st.last_success, cfg.tz)} ({ago(st.last_success, now)}) ")
+        pull.append("✔" if ok else "✘", style="green" if ok else "red")
     else:
-        t.append("never", style="yellow")
-    t.append(f"  │ next: {fmt_local(st.next_pull, cfg.tz, '%H:%M')}")
-    t.append("  │ status: ")
-    t.append(st.status, style=STATUS_STYLE.get(st.status, "yellow"))
+        pull.append("never", style="yellow")
+    status = Text("status: ")
+    status.append(st.status, style=STATUS_STYLE.get(st.status, "yellow"))
+    parts = [
+        name,
+        Text(fmt_local(now, cfg.tz, "%Y-%m-%d %H:%M:%S %Z")),
+        pull,
+        Text(f"next: {fmt_local(st.next_pull, cfg.tz, '%H:%M')}"),
+        status,
+    ]
     if st.stale:
-        t.append("  ⚠ STALE", style="bold red")
+        parts.append(Text("⚠ STALE", style="bold red"))
+    t = join_parts(parts, width)
     if st.status in {"failed", "breaker-open", "disk-low"} and st.last_error:
         t.append(f"\n {st.last_error[:160]}", style="red")
     if st.rotation and st.rotation != "ok":
@@ -492,18 +522,20 @@ class LiveScreen(Screen[None]):
             self._bt_stop_follow("follow auto-stopped")
         flt = self.query_one("#live-filter", Input).value.strip()
         rows = self.reader.live(flt)
-        t = Text()
-        t.append(f" Live: last {cfg.live_window_minutes} min ", style="bold reverse")
-        t.append(f"  pulled {ago(st.last_success, now)}")
-        t.append(f"  │ newest log line {ago(st.newest_event, now)}")
+        parts = [
+            Text(f" Live: last {cfg.live_window_minutes} min ", style="bold reverse")
+            + Text(f"  pulled {ago(st.last_success, now)}"),
+            Text(f"newest log line {ago(st.newest_event, now)}"),
+        ]
         if self.following_until:
-            t.append(f"  │ FOLLOW ({self.following_until - now}s left)", style="bold green")
+            parts.append(Text(f"FOLLOW ({self.following_until - now}s left)", style="bold green"))
         if st.status in {"pulling", "retrying"}:
-            t.append("  │ pulling…", style="yellow")
+            parts.append(Text("pulling…", style="yellow"))
         elif st.status in {"failed", "breaker-open", "disk-low"}:
-            t.append(f"  │ pull failed: {st.last_error or st.status}", style="bold red")
+            parts.append(Text(f"pull failed: {st.last_error or st.status}", style="bold red"))
         elif not rows:
-            t.append("  │ no blocks in window (log is current)", style="green")
+            parts.append(Text("no blocks in window (log is current)", style="green"))
+        t = join_parts(parts, self.size.width or None)
         self.query_one("#live-header", Static).update(t)
 
         table = self.query_one("#live-table", DataTable)
@@ -749,7 +781,8 @@ class BlocktopApp(App[None]):
     def _bt_tick_header(self) -> None:
         # Timers can fire while the app is tearing down its screens: skip, don't crash.
         with contextlib.suppress(NoMatches):
-            self.query_one("#status", Static).update(header_text(self.reader))
+            width = self._bt_width or self.size.width or None
+            self.query_one("#status", Static).update(header_text(self.reader, width))
 
     def _bt_auto_refresh(self) -> None:
         if not self.paused:
@@ -1072,7 +1105,7 @@ class BlocktopApp(App[None]):
         t.append(f"  │ baseline: {human_span(history) if history else 'none'} of history")
         if history < 2 * cfg.new_window_hours * 3600:
             t.append(
-                "\n Not much history yet: most domains will look new until there is more.",
+                "\n Not much history yet: most domains will look new until there are more.",
                 style="yellow",
             )
         self.query_one("#new-summary", Static).update(t)

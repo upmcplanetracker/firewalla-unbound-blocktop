@@ -9,11 +9,12 @@ import time
 from pathlib import Path
 
 import pytest
+from rich.text import Text
 from textual.widgets import DataTable
 
 from blocktop import store
 from blocktop.daemon import Daemon
-from blocktop.ui.app import BlocktopApp, LiveScreen, header_text, view_bar
+from blocktop.ui.app import BlocktopApp, LiveScreen, header_text, join_parts, view_bar
 from blocktop.ui.data import Cooldown, Reader, bar, collapse, wrap
 from tests.conftest import SAMPLE, block_line
 
@@ -407,3 +408,25 @@ async def test_lookup_off_in_tld_view(make_env) -> None:  # type: ignore[no-unty
         await pilot.pause()
     assert looked == ["example.com"]  # grouped by site by default
     assert notes == ["lookups work on sites and domains, not TLDs"]
+
+
+def test_header_wraps_between_items(make_env) -> None:  # type: ignore[no-untyped-def]
+    env = make_env()
+    env.conn()
+    reader = Reader(env.cfg)
+    wide = header_text(reader).plain
+    assert "\n" not in wide
+    items = wide.split("  │ ")
+    narrow = header_text(reader, 40).plain
+    lines = narrow.split("\n")
+    assert len(lines) > 1
+    # every item survives intact on one line: breaks only happen at separators
+    for item in items:
+        assert any(item.strip() in line for line in lines), item
+    assert all(not line.rstrip().endswith("│") for line in lines)
+
+
+def test_join_parts_fits_width() -> None:
+    parts = [Text("a" * 10), Text("b" * 10), Text("c" * 10)]
+    assert join_parts(parts).plain == "aaaaaaaaaa  │ bbbbbbbbbb  │ cccccccccc"
+    assert join_parts(parts, 28).plain == "aaaaaaaaaa  │ bbbbbbbbbb\n cccccccccc"
