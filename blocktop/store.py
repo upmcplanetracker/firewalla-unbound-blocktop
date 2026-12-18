@@ -22,7 +22,7 @@ from blocktop.attribute import Attributor
 from blocktop.parse import Event
 from blocktop.sites import site_of
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 LIVE_KEEP_SECONDS = 24 * 3600
 ACL_KEEP_SECONDS = 3 * 3600  # raw dnsmasq ACL rows: only needed until the blocks are joined
 ACL_MAX_KEEP_SECONDS = 2 * 86400  # … but never longer, even if Unbound pulls keep failing
@@ -168,6 +168,27 @@ CREATE TABLE IF NOT EXISTS clients(
 ) WITHOUT ROWID;
 -- v2 notifications hook: unused in v1
 CREATE TABLE IF NOT EXISTS alerts_sent(key TEXT PRIMARY KEY, last_sent_utc INTEGER NOT NULL);
+-- Blocklist management (v2): the UI queues a job, the daemon runs it over SSH and records
+-- progress, so the UI stays database-only and a run survives the UI closing.
+CREATE TABLE IF NOT EXISTS manage_jobs(
+    id        INTEGER PRIMARY KEY,
+    kind      TEXT    NOT NULL,         -- refresh | check_url | apply_env | update
+    params    TEXT    NOT NULL DEFAULT '{}',
+    source    TEXT    NOT NULL DEFAULT 'tui',   -- tui | web
+    state     TEXT    NOT NULL DEFAULT 'queued',  -- queued | running | done | failed
+    requested INTEGER NOT NULL,
+    started   INTEGER,
+    finished  INTEGER,
+    result    TEXT    NOT NULL DEFAULT '{}'
+);
+CREATE TABLE IF NOT EXISTS manage_events(
+    id   INTEGER PRIMARY KEY,
+    job  INTEGER NOT NULL,
+    ts   INTEGER NOT NULL,
+    kind TEXT    NOT NULL,              -- progress | log
+    data TEXT    NOT NULL
+);
+CREATE INDEX IF NOT EXISTS manage_events_job ON manage_events(job, id);
 """
 
 
@@ -219,6 +240,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
     v4 adds ``acl_events`` and ``clients`` (created by the schema script, nothing to backfill).
     v5 adds the Firewalla name columns to ``clients`` (filled by the next ACL poll).
     v6 drops placeholder MACs (``ff:ff:…``) from ``clients``: they were never one device.
+    v7 adds ``manage_jobs`` and ``manage_events`` (created by the schema script).
     """
     row = conn.execute("SELECT v FROM meta WHERE k='schema_version'").fetchone()
     version = int(row[0]) if row else 0

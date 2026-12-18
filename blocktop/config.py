@@ -24,6 +24,8 @@ DEFAULT_WEB_BIND = "localhost:8080"
 DEFAULT_LOOKUP_URL = "https://www.talosintelligence.com/reputation_center/lookup?search={domain}"
 DEFAULT_LIST_DIR = "/home/pi/.firewalla/config/unbound_local"
 DEFAULT_ALLOW_FILE = "/home/pi/.firewalla/config/unbound_local/00-blocktop-allow.conf"
+DEFAULT_LIST_SCRIPT = "/home/pi/update_dns.sh"
+DEFAULT_LIST_ENV = "/home/pi/.firewalla/config/blocklists.env"
 _SECRET_NAME = re.compile(r"PASS|SECRET|TOKEN", re.IGNORECASE)
 _SAFE_URL = re.compile(r"(https?://[A-Za-z0-9.\-\[\]:]+(/[A-Za-z0-9._~/-]*)?)?")
 _SAFE_REMOTE_PATH = re.compile(r"^/[A-Za-z0-9._/-]+$")
@@ -138,6 +140,13 @@ class Config:
     client_names: Mapping[str, str] = field(default_factory=dict, repr=False)
     # (label, network) in order; the first network containing a client IP wins
     client_networks: tuple[tuple[str, ipaddress.IPv4Network | ipaddress.IPv6Network], ...] = ()
+    # Blocklist management through firewalla-huge-blocklists' update_dns.sh (v3.2.0+)
+    list_manage: bool = False
+    list_manage_web: bool = False
+    list_script: str = DEFAULT_LIST_SCRIPT
+    list_env_file: str = DEFAULT_LIST_ENV
+    list_update_timeout: int = 1800
+    list_env_backups: int = 10
     # Misc
     log_level: str = "INFO"
     run_dir: Path = field(default=Path("/tmp/blocktop"))  # noqa: S108 - tmpfs in container
@@ -464,6 +473,12 @@ def load(env: Mapping[str, str] | None = None, *, require_ssh: bool = True) -> C
         acl_log=e.str_("ACL_LOG", DEFAULT_ACL_LOG, _SAFE_REMOTE_PATH),
         client_names=_client_names(e),
         client_networks=_client_networks(e),
+        list_manage=e.bool_("LIST_MANAGE", False),
+        list_manage_web=e.bool_("LIST_MANAGE_WEB", False),
+        list_script=e.str_("LIST_SCRIPT", DEFAULT_LIST_SCRIPT, _SAFE_REMOTE_PATH),
+        list_env_file=e.str_("LIST_ENV_FILE", DEFAULT_LIST_ENV, _SAFE_REMOTE_PATH),
+        list_update_timeout=e.int_("LIST_UPDATE_TIMEOUT", 1800, 60, 21600),
+        list_env_backups=e.int_("LIST_ENV_BACKUPS", 10, 1, 100),
         log_level=e.str_("LOG_LEVEL", "INFO", choices=("DEBUG", "INFO", "WARNING", "ERROR")),
         run_dir=Path(e.str_("RUN_DIR", "/tmp/blocktop")),  # noqa: S108 - tmpfs in container
         settings=tuple((k, v, src) for k, (v, src) in e.seen.items()),
