@@ -37,10 +37,10 @@ def test_snapshot_lands_in_meta(fake_lists) -> None:  # type: ignore[no-untyped-
     env, _ = fake_lists()
     w, conn = worker(env)
     assert w.step()  # nothing queued, snapshot due
-    status = json.loads(store.meta_get(conn, "list_status") or "{}")
+    status = json.loads(store.meta_get(conn, "lm_status") or "{}")
     assert status["version"] == "3.2.0" and status["lists"][0]["name"] == "hagezi_pro"
-    assert [ln["kind"] for ln in json.loads(store.meta_get(conn, "list_env") or "[]")][2] == "list"
-    assert store.meta_get(conn, "list_error") is None
+    assert [ln["kind"] for ln in json.loads(store.meta_get(conn, "lm_env") or "[]")][2] == "list"
+    assert store.meta_get(conn, "lm_error") is None
     assert not w.step()  # next snapshot is 5 minutes away
 
 
@@ -49,8 +49,8 @@ def test_snapshot_failure_is_reported(fake_lists) -> None:  # type: ignore[no-un
     fake.script.unlink()
     w, conn = worker(env)
     w.step()
-    assert "list_status" not in store.meta_all(conn)
-    assert store.meta_get(conn, "list_error")
+    assert "lm_status" not in store.meta_all(conn)
+    assert store.meta_get(conn, "lm_error")
 
 
 def test_edit_job_changes_the_file_and_wipes_params(fake_lists) -> None:  # type: ignore[no-untyped-def]
@@ -129,7 +129,7 @@ def test_update_job_records_progress_and_requests_a_pull(fake_lists) -> None:  #
     assert [e[2] for e in events] == ["progress", "progress", "log", "progress", "progress"]
     assert json.loads(events[1][3])["list"] == "hagezi_pro"
     assert conn.execute("SELECT COUNT(*) FROM pull_requests WHERE claimed IS NULL").fetchone()[0]
-    assert "list_status" in store.meta_all(conn)
+    assert "lm_status" in store.meta_all(conn)
 
 
 def test_update_exit_2_is_done_but_partial(fake_lists, monkeypatch) -> None:  # type: ignore[no-untyped-def]

@@ -5,8 +5,8 @@ The UI never opens SSH: it queues rows in ``manage_jobs`` and reads progress fro
 :class:`blocktop.listmgr.ListManager`. It has its own database connection and thread because
 an update run takes minutes and must not stall pulls or the daemon heartbeat.
 
-It also keeps a snapshot of ``--status`` / ``--list-env`` in ``meta`` (``list_status``,
-``list_env``, ``list_error``) so the Lists view works without any SSH of its own.
+It also keeps a snapshot of ``--status`` / ``--list-env`` in ``meta`` (``lm_status``,
+``lm_env``, ``lm_error``) so the Lists view works without any SSH of its own.
 """
 
 from __future__ import annotations
@@ -148,13 +148,13 @@ class ManageWorker:
             status = self.mgr.status()
             lines = self.mgr.list_env()
         except (ListMgrError, RemoteError) as exc:
-            store.meta_set(self.conn, list_error=str(exc)[:300])
+            store.meta_set(self.conn, lm_error=str(exc)[:300])
             return False
         store.meta_set(
             self.conn,
-            list_status=_dump({"at": int(self.clock()), **dataclasses.asdict(status)}),
-            list_env=_dump([dataclasses.asdict(ln) for ln in lines]),
-            list_error=None,
+            lm_status=_dump({"at": int(self.clock()), **dataclasses.asdict(status)}),
+            lm_env=_dump([dataclasses.asdict(ln) for ln in lines]),
+            lm_error=None,
         )
         return True
 
@@ -190,7 +190,7 @@ class ManageWorker:
 
     def _refresh(self, _job: store.Job, _p: dict[str, Any]) -> tuple[bool, dict[str, Any]]:
         ok = self.snapshot()
-        err = store.meta_get(self.conn, "list_error")
+        err = store.meta_get(self.conn, "lm_error")
         return ok, {} if ok else {"error": err or "refresh failed"}
 
     def _check_url(self, _job: store.Job, p: dict[str, Any]) -> tuple[bool, dict[str, Any]]:
