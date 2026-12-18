@@ -1376,7 +1376,10 @@ class BlocktopApp(App[None]):
         self.refresh_data()
 
     def action_clear_filter(self) -> None:
-        """Hide and clear the filter."""
+        """Hide and clear the filter (in manage mode Esc leaves manage mode instead)."""
+        if self.lm_mode:
+            self.action_lm_leave()
+            return
         box = self.query_one("#filter", Input)
         box.value = ""
         box.styles.display = "none"

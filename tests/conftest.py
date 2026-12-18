@@ -259,7 +259,28 @@ D="__FIX__"
 echo "$*" >> "__ARGS__"
 case "$1" in
   --status) cat "$D/status.json" ;;
-  --list-env) cat "$D/list-env.json" ;;
+  --list-env) python3 - "$3" <<'PYEOF2'
+import json, re, sys
+out, desc = [], []
+for n, raw in enumerate(open(sys.argv[1]).read().split("\n"), 1):
+    if raw == "" and n == len(open(sys.argv[1]).read().split("\n")):
+        break
+    body = raw.strip()
+    if not body:
+        out.append({"line": n, "kind": "blank"}); desc = []; continue
+    off = body.startswith("#")
+    core = body.lstrip("#").strip() if off else body
+    m = re.fullmatch(r"([A-Za-z0-9_.-]+)\|(https?://\S+)\|(\S+\.conf)", core)
+    if m:
+        out.append({"line": n, "kind": "disabled" if off else "list", "name": m[1],
+                    "url": m[2], "output": m[3], "description": " ".join(desc)}); desc = []
+    elif off:
+        out.append({"line": n, "kind": "comment"}); desc.append(core)
+    else:
+        out.append({"line": n, "kind": "error", "error": "Skipping malformed line: " + core})
+print(json.dumps({"schema": 1, "ok": True, "file": sys.argv[1], "lines": out}))
+PYEOF2
+    ;;
   --validate)
     if grep -q '^bad' "$3"; then cat "$D/validate-bad.json"; exit 2; fi
     cat "$D/validate-ok.json" ;;
