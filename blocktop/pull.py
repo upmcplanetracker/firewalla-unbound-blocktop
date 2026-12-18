@@ -546,21 +546,38 @@ class Puller:
     # -------------------------------------------------------------- lifecycle
 
     def _finalise_rotated(self, fs: FileState, rf: RemoteFile, stats: PullStats) -> None:
-        """Verify a fully drained rotated file against the mirror, then delete it."""
+        """Verify a fully drained rotated file against the mirror, then delete it.
+
+        Only the bytes read so far (``[mirror_start, rf.size)``) are hashed, and the
+        delete is conditional on the file still being ``rf.size`` bytes: if Unbound
+        appended after the listing, the file is kept and the new bytes are read next pull.
+        """
         if fs.offset < rf.size:
             stats.warnings.append(f"{rf.name} not fully drained; kept on Firewalla")
             return
         mirror = Path(fs.mirror_path)
-        remote_sha = self.remote.range_sha(rf.name, fs.mirror_start)
+        expected = rf.size - fs.mirror_start
+        local_size = mirror.stat().st_size if mirror.exists() else -1
+        remote_sha = self.remote.range_sha(rf.name, fs.mirror_start, rf.size)
         local_sha = _sha256_file(mirror) if mirror.exists() else ""
         if remote_sha != local_sha:
-            stats.warnings.append(f"{rf.name} checksum mismatch; kept on Firewalla")
+            stats.warnings.append(
+                f"{rf.name} checksum mismatch (mirror {local_size} bytes, expected {expected}; "
+                f"mirror_start {fs.mirror_start}, offset {fs.offset}); kept on Firewalla"
+            )
             store.meta_set(self.conn, rotation_status=f"verify failed: {rf.name}")
             return
-        self.remote.delete_rotated(rf.name)
+        if not self.remote.delete_rotated(rf.name, rf.size):
+            stats.warnings.append(
+                f"{rf.name} changed after it was read (still being written?); "
+                "kept on Firewalla, re-read next pull"
+            )
+            return
         fs.closed = True
         with store.transaction(self.conn):
             store.file_upsert(self.conn, fs)
+        if str(store.meta_get(self.conn, "rotation_status")).startswith("verify failed"):
+            store.meta_set(self.conn, rotation_status="ok")  # the alert's cause is gone
         log.info("verified and deleted %s (%d bytes)", rf.name, rf.size)
 
     def _maybe_rotate(

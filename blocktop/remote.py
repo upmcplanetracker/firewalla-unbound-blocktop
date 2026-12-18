@@ -204,12 +204,23 @@ class Remote:
         out = self._run(f"set -o pipefail; head -c {int(length)} -- {self._path(name)} | sha256sum")
         return out.split()[0].decode()
 
-    def range_sha(self, name: str, start: int) -> str:
-        """sha256 of bytes ``[start, EOF)``."""
-        out = self._run(
-            f"set -o pipefail; tail -c +{int(start) + 1} -- {self._path(name)} | sha256sum"
-        )
+    def range_sha(self, name: str, start: int, end: int | None = None) -> str:
+        """sha256 of bytes ``[start, end)``; ``end=None`` means to EOF.
+
+        Pass ``end`` when the file may still be growing: only the bytes blocktop has
+        already read are hashed, so a late append cannot look like corruption.
+        """
+        path = self._path(name)
+        if end is None:
+            bound = f"tail -c +{int(start) + 1} -- {path}"
+        else:
+            bound = f"head -c {int(end)} -- {path} | tail -c +{int(start) + 1}"
+        out = self._run(f"set -o pipefail; {bound} | sha256sum")
         return out.split()[0].decode()
+
+    def file_size(self, name: str) -> int:
+        """Current size in bytes of one of blocktop's log files."""
+        return int(self._run(f"stat -c %s -- {self._path(name)}").split()[0])
 
     def read(self, name: str, offset: int, length: int, out: BinaryIO) -> None:
         """Stream bytes ``[offset, offset+length)`` into ``out``."""
@@ -410,11 +421,24 @@ class Remote:
                     found[ip] = mac
         return found
 
-    def delete_rotated(self, name: str) -> None:
-        """Delete a blocktop-rotated file. Refuses anything else."""
+    def delete_rotated(self, name: str, expected_size: int | None = None) -> bool:
+        """Delete a blocktop-rotated file. Refuses anything else.
+
+        With ``expected_size`` the file is removed only if it is still exactly that
+        size (checked in the same remote command), so bytes Unbound appended after
+        the last read are never deleted unseen. Returns whether it was deleted.
+        """
         if not self.is_rotated(name):
             raise RemoteError("refused", "only rotated block logs may be deleted")
-        self._run(f"rm -f -- {self._path(name)}")
+        path = self._path(name)
+        if expected_size is None:
+            self._run(f"rm -f -- {path}")
+            return True
+        out = self._run(
+            f'[ "$(stat -c %s -- {path})" = {int(expected_size)} ] && rm -f -- {path}'
+            " && echo deleted || echo kept"
+        )
+        return out.strip() == b"deleted"
 
 
 def parse_stats(text: str) -> dict[str, int]:

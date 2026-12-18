@@ -124,6 +124,67 @@ def test_checksum_mismatch_keeps_remote(make_env) -> None:  # type: ignore[no-un
     assert "verify failed" in str(store.meta_get(conn, "rotation_status"))
 
 
+def test_mismatch_warning_reports_sizes(make_env) -> None:  # type: ignore[no-untyped-def]
+    env = make_env(REMOTE_DELETE="false")
+    rotated = env.fw_dir / "blocks.log.1797350000"
+    rotated.write_text(block_line(T0, "x.example"))
+    conn = env.conn()
+    p = env.puller(conn)
+    p.pull()
+    fs = next(s for s in store.file_states(conn) if s.name == rotated.name)
+    Path(fs.mirror_path).write_bytes(b"tampered\n")
+    p.cfg = dataclasses.replace(p.cfg, remote_delete=True)
+    stats = p.pull()
+    assert any("checksum mismatch (mirror 9 bytes, expected" in w for w in stats.warnings)
+
+
+def test_verify_failed_status_clears_once_file_verifies(make_env) -> None:  # type: ignore[no-untyped-def]
+    env = make_env(REMOTE_DELETE="false")
+    rotated = env.fw_dir / "blocks.log.1797350000"
+    rotated.write_text(block_line(T0, "x.example"))
+    conn = env.conn()
+    p = env.puller(conn)
+    p.pull()
+    fs = next(s for s in store.file_states(conn) if s.name == rotated.name)
+    mirror = Path(fs.mirror_path)
+    good = mirror.read_bytes()
+    mirror.write_bytes(b"tampered\n")
+    p.cfg = dataclasses.replace(p.cfg, remote_delete=True)
+    p.pull()
+    assert "verify failed" in str(store.meta_get(conn, "rotation_status"))
+    mirror.write_bytes(good)
+    p.pull()
+    assert not rotated.exists()
+    assert store.meta_get(conn, "rotation_status") == "ok"
+
+
+def test_append_after_drain_is_not_a_mismatch(make_env, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    """Unbound can write to a rotated file after its size was listed: keep it, read it next pull."""
+    env = make_env()
+    rotated = env.fw_dir / "blocks.log.1797350000"
+    rotated.write_text(block_line(T0, "first.example"))
+    conn = env.conn()
+    p = env.puller(conn)
+    real_drain = type(p)._drain
+
+    def drain_then_append(self, *args, **kwargs):  # type: ignore[no-untyped-def]
+        real_drain(self, *args, **kwargs)
+        if rotated.exists() and "late.example" not in rotated.read_text():
+            with rotated.open("a", encoding="utf-8") as fh:
+                fh.write(block_line(T0 + 5, "late.example"))
+
+    monkeypatch.setattr(type(p), "_drain", drain_then_append)
+    stats = p.pull()
+    assert rotated.exists()
+    assert not any("checksum mismatch" in w for w in stats.warnings)
+    assert any("kept on Firewalla, re-read next pull" in w for w in stats.warnings)
+    assert not str(store.meta_get(conn, "rotation_status")).startswith("verify failed")
+    monkeypatch.undo()
+    stats = p.pull()
+    assert not rotated.exists()
+    assert total(conn) == 2
+
+
 def test_truncation_restarts_from_zero(make_env) -> None:  # type: ignore[no-untyped-def]
     env = make_env()
     env.append(block_line(T0, "a.example") + block_line(T0 + 5, "b.example"))
