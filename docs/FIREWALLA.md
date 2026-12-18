@@ -55,8 +55,8 @@ Every command runs as `pi` over SSH and is built only from validated settings.
 | Rotation (daily or over `REMOTE_MAX_MB`) | `mv blocks.log blocks.log.<epoch>` (only if the target name doesn't exist) |
 | Only after an interrupted rotation | `mv blocks.log.<epoch> blocks.log` (only if `blocks.log` doesn't exist), or `log_reopen` if that file is gone |
 | Rotation | `LD_LIBRARY_PATH=$U $U/unbound-control -c $U/unbound.conf log_reopen` |
-| After draining a rotated file | `tail -c +<start> blocks.log.<epoch> \| sha256sum` compared with the local mirror |
-| Only if the checksums match | `rm -f blocks.log.<epoch>` (names must match `blocks.log.<10 digits>`) |
+| After draining a rotated file | `head -c <size> blocks.log.<epoch> \| tail -c +<start> \| sha256sum` (only the bytes already read) compared with the local mirror |
+| Only if the checksums match | `rm -f blocks.log.<epoch>`, only if `stat -c %s` still equals the size that was read, so bytes Unbound appended late are never deleted unseen (names must match `blocks.log.<10 digits>`) |
 | `CLIENTS=on`: every `CLIENT_PULL_MINUTES` and before every pull | `stat -c '%i %s'`, `head -c <n> … \| sha256sum` (was the file emptied in place?) and `dd … skip=<offset> count=<n>` on `/alog/dnsmasq-acl.log` and `.1` (read-only; the `dd` only runs if the inode is unchanged) |
 | `CLIENTS=on` with `CLIENT_NAMES_FIREWALLA=on`: after each ACL read | `redis-cli --raw` with `HMGET host:mac:<MAC> name userLocalDomain localDomain dhcpName dnsmasq.dhcp.leaseName` and `GET local:domain:suffix` on stdin (read-only; MACs checked first) |
 | `CLIENTS=on`: only when an ACL line has no MAC (`ff:ff:ff:ff:ff:ff`) | `ip -o addr show` (is it the Firewalla itself?), then `redis-cli --raw` with `HGET host:ip4:<ip> mac` / `HGET host:ip6:<ip> mac` (read-only; addresses re-parsed first) |

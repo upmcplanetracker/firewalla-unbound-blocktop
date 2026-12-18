@@ -36,7 +36,7 @@ After draining the active log, a rotation is due every `REMOTE_ROTATE_HOURS`, or
 
 mark the rotation pending (`meta.rotate_pending`) → rename to `blocks.log.<epoch>` → `log_reopen` → clear the mark → drain the rest (same inode, so the offset carries over) → compare sha256 of the remote range with the mirror → delete the remote copy.
 
-Any `blocks.log.<epoch>` files left over from a crash are finished off by the next pull. A failed `log_reopen` undoes the rename. If blocktop dies between the rename and `log_reopen`, Unbound is still writing to the renamed file: the next pull finds the mark with `blocks.log` missing and renames the file back (or, if it is gone, runs `log_reopen`) before reading anything, so that file is never treated as finished and deleted. If neither works, the pull fails and nothing is deleted. A checksum mismatch keeps the remote file and shows a warning in the Health view.
+Any `blocks.log.<epoch>` files left over from a crash are finished off by the next pull. A failed `log_reopen` undoes the rename. If blocktop dies between the rename and `log_reopen`, Unbound is still writing to the renamed file: the next pull finds the mark with `blocks.log` missing and renames the file back (or, if it is gone, runs `log_reopen`) before reading anything, so that file is never treated as finished and deleted. If neither works, the pull fails and nothing is deleted. A checksum mismatch keeps the remote file and shows a warning (with the mirror and expected sizes) in the Health view. Only the bytes already read are hashed, and the delete is skipped if the file has grown since; the new bytes are read on the next pull.
 
 ## Data model
 
