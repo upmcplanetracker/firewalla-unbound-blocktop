@@ -418,6 +418,11 @@ class Reader:
 
     # ------------------------------------------------------ list management
 
+    def meta(self, key: str) -> str | None:
+        """One ``meta`` value."""
+        conn = self.conn()
+        return store.meta_get(conn, key) if conn else None
+
     def manage_snapshot(self) -> ManageSnapshot:
         """The worker's last status/env snapshot (``meta``), or an error/empty one."""
         conn = self.conn()

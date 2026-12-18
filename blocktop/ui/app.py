@@ -32,14 +32,17 @@ from textual.widget import Widget
 from textual.widgets import ContentSwitcher, DataTable, Footer, Input, Sparkline, Static
 from textual.widgets._footer import FooterKey  # not re-exported by textual.widgets
 
-from blocktop import clients
+from blocktop import clients, listmgr, manage
 from blocktop.allow import allow_commands
 from blocktop.config import Config
 from blocktop.lookup import lookup_chain, lookup_url
+from blocktop.runmodel import LABELS as PHASE_LABELS
 from blocktop.store import UNLISTED, ListFileRow, QueryStats
+from blocktop.ui import lm
 from blocktop.ui.data import (
     STATUS_STYLE,
     Cooldown,
+    ManageSnapshot,
     Reader,
     Status,
     ago,
@@ -277,6 +280,10 @@ def header_text(reader: Reader, width: int | None = None, *, paused: bool = Fals
     ]
     if st.stale:
         parts.append(Text("⚠ STALE", style="bold red"))
+    if cfg.list_manage and (job := reader.active_job("update")) is not None:
+        phase = reader.job_phase(job.id)
+        label = PHASE_LABELS.get(phase, phase) or "queued"
+        parts.append(Text(f"⟳ list update: {label}", style="bold cyan"))
     t = join_parts(parts, width)
     if st.status in {"failed", "breaker-open", "disk-low"} and st.last_error:
         t.append(f"\n {st.last_error[:160]}", style="red")
@@ -736,7 +743,8 @@ class BlocktopApp(App[None]):
     .col { border: round $primary; height: 1fr; }
     .col DataTable { height: 1fr; }
     #health, #clients, #new, #lists { height: 1fr; }
-    #lists-table { height: 1fr; }
+    #lists-table, #lm-table { height: 1fr; }
+    #lm-table { display: none; }
     #new-table { height: 1fr; }
     #help-body { max-height: 90%; }
     #drill, #help-body { width: 90; height: auto; border: thick $accent; padding: 1 2;
@@ -781,6 +789,22 @@ class BlocktopApp(App[None]):
         Binding("o", "lookup_row", "Look up"),
         Binding("tab", "next_view", "Next view", show=False),
         Binding("escape", "clear_filter", "Clear", show=False),
+        # Blocklist management (LIST_MANAGE=on, Lists view). Only the ones that apply now are
+        # enabled and shown: see check_action.
+        Binding("m", "lm_mode", "Manage lists"),
+        Binding("escape", "lm_leave", "Leave manage", show=False),
+        Binding("space", "lm_toggle", "On/off"),
+        Binding("a", "lm_add", "Add"),
+        Binding("e", "lm_edit", "Edit"),
+        Binding("d", "lm_delete", "Delete"),
+        Binding("K", "lm_move(-1)", "Up"),
+        Binding("J", "lm_move(1)", "Down"),
+        Binding("c", "lm_check", "Check URL"),
+        Binding("u", "lm_update", "Update all"),
+        Binding("U", "lm_update_one", "Update one"),
+        Binding("D", "lm_dry", "Dry run"),
+        Binding("F", "lm_force", "Force"),
+        Binding("R", "lm_reload", "Reload"),
     ]
 
     async def run_action(
@@ -802,9 +826,13 @@ class BlocktopApp(App[None]):
         if keys:
             self.set_timer(KEY_FLASH_SECONDS, lambda: [k.remove_class("-pressed") for k in keys])
 
-    def __init__(self, cfg: Config) -> None:
+    def __init__(self, cfg: Config, surface: str = "tui") -> None:
         super().__init__()
         self.cfg = cfg
+        self.surface = surface  # "tui" or "web": the web UI has no login (see LIST_MANAGE_WEB)
+        self.lm_mode = False  # Lists view shows the blocklists.env table with edit keys
+        self._lm_jobs: dict[int, tuple[str, str]] = {}  # queued job id -> (label, op)
+        self._lm_timer: Timer | None = None
         self.reader = Reader(cfg)
         self.view = "domains"
         self._bt_width = 0  # from the last Resize event; ``self.size`` lags behind it
@@ -857,6 +885,7 @@ class BlocktopApp(App[None]):
             with Vertical(id="lists"):
                 yield Static(id="lists-summary")
                 yield DataTable(id="lists-table", cursor_type="row", zebra_stripes=True)
+                yield DataTable(id="lm-table", cursor_type="row", zebra_stripes=True)
         yield ToggleFooter()
 
     def on_mount(self) -> None:
@@ -1152,21 +1181,8 @@ class BlocktopApp(App[None]):
                 (str(err or ""))[:60],
             )
 
-    def _bt_refresh_lists(self) -> None:
-        cfg, st, now = self.cfg, self.reader.status(), self.reader.now()
-        wins = self.reader.windows()
-        table = self.query_one("#lists-table", DataTable)
-        if not table.columns:
-            table.add_columns(
-                "List", *[w.title for w in wins], "Overlap 24h", "Zones", "File updated"
-            )
-        per_window = {w.key: {c.file: c for c in self.reader.lists_top(w.since)} for w in wins}
-        totals = {k: sum(c.blocks for c in v.values()) for k, v in per_window.items()}
-        ref = "24h" if "24h" in per_window else wins[0].key
-        meta = {r.file: r for r in self.reader.lists_all()}
-        files = [r.file for r in meta.values()]
-        if any("" in v for v in per_window.values()):
-            files.append("")
+    def _bt_lists_summary(self, meta: Mapping[str, ListFileRow], st: Status, now: int) -> Text:
+        """Header text of the Lists view (counts, dedupe note, list-manager status)."""
         t = Text()
         t.append(" Blocks per blocklist ", style="bold reverse")
         current = [r for r in meta.values() if r.removed is None]
@@ -1174,7 +1190,7 @@ class BlocktopApp(App[None]):
         t.append(f"  │ indexed {ago(st.lists_checked, now)}")
         if st.lists and st.lists != "ok":
             t.append(f"\n {st.lists}", style="yellow")
-        if not cfg.lists_enabled:
+        if not self.cfg.lists_enabled:
             t.append("\n LISTS_ENABLED=false: list attribution is off", style="yellow")
         elif len(current) > 1 and st.list_dup_zones == 0:
             t.append(
@@ -1188,7 +1204,34 @@ class BlocktopApp(App[None]):
                 "file that sorts first; Overlap = blocks another list also has.",
                 style="dim",
             )
-        self.query_one("#lists-summary", Static).update(t)
+        if self.manage_allowed:
+            t.append("\n")
+            t.append_text(self._lm_status_text(now))
+            t.append("   (m to manage)", style="dim")
+        return t
+
+    def _bt_refresh_lists(self) -> None:
+        cfg, st, now = self.cfg, self.reader.status(), self.reader.now()
+        manage_on = self.lm_mode and self.manage_allowed
+        self.query_one("#lists-table", DataTable).display = not manage_on
+        self.query_one("#lm-table", DataTable).display = manage_on
+        if manage_on:
+            self._bt_refresh_manage(self.query_one("#lists-summary", Static))
+            return
+        wins = self.reader.windows()
+        table = self.query_one("#lists-table", DataTable)
+        if not table.columns:
+            table.add_columns(
+                "List", *[w.title for w in wins], "Overlap 24h", "Zones", "File updated"
+            )
+        per_window = {w.key: {c.file: c for c in self.reader.lists_top(w.since)} for w in wins}
+        totals = {k: sum(c.blocks for c in v.values()) for k, v in per_window.items()}
+        ref = "24h" if "24h" in per_window else wins[0].key
+        meta = {r.file: r for r in self.reader.lists_all()}
+        files = [r.file for r in meta.values()]
+        if any("" in v for v in per_window.values()):
+            files.append("")
+        self.query_one("#lists-summary", Static).update(self._bt_lists_summary(meta, st, now))
         cursor_key = self._bt_cursor_key(table)
         table.clear()
         self._bt_rows = {}
@@ -1353,12 +1396,29 @@ class BlocktopApp(App[None]):
             if command.title not in _HIDDEN_COMMANDS:
                 yield command
 
+    @property
+    def manage_allowed(self) -> bool:
+        """List management is on, and (in the web UI, which has no login) allowed there."""
+        return self.cfg.list_manage and (self.surface != "web" or self.cfg.list_manage_web)
+
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         """``esc Back`` exists only while a widget is maximized; otherwise Esc falls through
-        to the hidden ``clear_filter`` binding."""
+        to the hidden ``clear_filter`` binding. List-management keys exist only in the Lists
+        view (``m`` to enter, the rest inside manage mode)."""
         if action == "restore":
             return self.screen.maximized is not None
-        return True
+        if action.startswith("lm_"):
+            return self._lm_action_enabled(action)
+        return not (action == "export" and self.lm_mode and self.view == "lists")  # `e` edits
+
+    def _lm_action_enabled(self, action: str) -> bool:
+        on_main = self.screen is self.screen_stack[0] and self.view == "lists"
+        if not (on_main and self.manage_allowed):
+            return False
+        if action == "lm_mode":
+            return not self.lm_mode
+        # `u` also starts or shows a run from the read-only status view
+        return self.lm_mode or action == "lm_update"
 
     def _bt_maximized_changed(self, _value: object) -> None:
         self.refresh_bindings()  # "esc Back" appears / goes
@@ -1480,6 +1540,214 @@ class BlocktopApp(App[None]):
         self.grouped = not self.grouped
         self.refresh_data()
 
+    # ------------------------------------------------- blocklist management
+    # Every key queues a job; the daemon's worker runs it over SSH and the UI polls the result.
+
+    def _lm_snapshot(self) -> ManageSnapshot:
+        return self.reader.manage_snapshot()
+
+    def _lm_selected(self) -> listmgr.EnvLine | None:
+        """The env-file list under the cursor (enabled or catalog)."""
+        table = self.query_one("#lm-table", DataTable)
+        key = self._bt_cursor_key(table)
+        if not key or not key.startswith("lm:") or key.startswith("lm:err:"):
+            return None
+        name = key[3:]
+        return next((ln for ln in self._lm_snapshot().lines if ln.name == name), None)
+
+    def action_lm_mode(self) -> None:
+        """Enter manage mode: the Lists view shows blocklists.env instead of block counts."""
+        self.lm_mode = True
+        self.refresh_bindings()
+        self.refresh_data()
+        self.query_one("#lm-table", DataTable).focus()
+
+    def action_lm_leave(self) -> None:
+        """Back to the block-count table."""
+        if not self.lm_mode:
+            return
+        self.lm_mode = False
+        self.refresh_bindings()
+        self.refresh_data()
+        self.query_one("#lists-table", DataTable).focus()
+
+    def _lm_queue(
+        self, kind: str, params: dict[str, object], detail: str, op: str = ""
+    ) -> int | None:
+        jid = self.reader.queue_job(kind, params, detail, source=self.surface)
+        if jid is None:
+            self.notify("could not queue the job (database not ready or already running)",
+                        severity="warning")  # fmt: skip
+            return None
+        self._lm_jobs[jid] = (detail, op)
+        if self._lm_timer is None:
+            self._lm_timer = self.set_interval(0.5, self._lm_poll)
+        return jid
+
+    def _lm_edit_job(self, params: dict[str, object]) -> None:
+        self._lm_queue("edit", params, manage.describe_edit(params), str(params["op"]))
+
+    def _lm_poll(self) -> None:
+        """Report finished jobs; stop polling once none are waiting."""
+        for jid, (label, _op) in list(self._lm_jobs.items()):
+            job = self.reader.job(jid)
+            if job is None or job.state in ("queued", "running"):
+                continue
+            del self._lm_jobs[jid]
+            res = json.loads(job.result or "{}")
+            if job.state == "failed":
+                self.notify(f"{label}: {res.get('error', 'failed')}", severity="error", timeout=10)
+            elif job.kind == "check_url":
+                self.notify(f"{label}: usable list, {res.get('domains', 0):,} domains")
+            elif job.kind == "edit" and res.get("changed"):
+                self.notify(f"{label}: saved. Press u to apply it.")
+            self.refresh_data()
+        if not self._lm_jobs and self._lm_timer is not None:
+            self._lm_timer.stop()
+            self._lm_timer = None
+
+    def action_lm_toggle(self) -> None:
+        """Enable or disable the highlighted list (comments it in or out of the file)."""
+        if (ln := self._lm_selected()) is not None:
+            self._lm_edit_job({"op": "toggle", "name": ln.name, "enabled": ln.kind != "list"})
+
+    def action_lm_move(self, step: int) -> None:
+        """Move the highlighted list up or down; order decides who is credited for shared
+        domains (DEDUPE)."""
+        if (ln := self._lm_selected()) is not None:
+            self._lm_edit_job({"op": "move", "name": ln.name, "step": step})
+
+    def action_lm_add(self) -> None:
+        """Add a blocklist (with an optional download check)."""
+
+        def done(fields: dict[str, str] | None) -> None:
+            if fields:
+                self._lm_edit_job({"op": "add", **fields})
+
+        self.push_screen(lm.EditScreen(self.reader), done)
+
+    def action_lm_edit(self) -> None:
+        """Change the highlighted list's URL or output file."""
+        ln = self._lm_selected()
+        if ln is None:
+            return
+
+        def done(fields: dict[str, str] | None) -> None:
+            if not fields:
+                return
+            changes = {k: v for k, v in (("url", fields["url"]), ("output", fields["output"]))
+                       if v and v != getattr(ln, k)}  # fmt: skip
+            if changes:
+                self._lm_edit_job({"op": "edit", "name": ln.name, **changes})
+
+        self.push_screen(
+            lm.EditScreen(self.reader, name=ln.name, url=ln.url, output=ln.output, adding=False),
+            done,
+        )
+
+    def action_lm_delete(self) -> None:
+        """Remove the highlighted list from blocklists.env (its file goes at the next update)."""
+        ln = self._lm_selected()
+        if ln is None:
+            return
+
+        def done(yes: bool | None) -> None:
+            if yes:
+                self._lm_edit_job({"op": "delete", "name": ln.name})
+
+        self.push_screen(
+            lm.ConfirmScreen(
+                f"Delete [b]{ln.name}[/b] from blocklists.env?\n\nIts list file is removed at "
+                "the next update. A backup of blocklists.env is kept."
+            ),
+            done,
+        )
+
+    def action_lm_check(self) -> None:
+        """Download the highlighted list's URL on the Firewalla and say if it is usable."""
+        if (ln := self._lm_selected()) is not None:
+            self.notify(f"checking {ln.name}…")
+            self._lm_queue("check_url", {"url": ln.url}, f"check {ln.name}")
+
+    def action_lm_reload(self) -> None:
+        """Re-read blocklists.env and the status from the Firewalla now."""
+        self._lm_queue("refresh", {}, "reload")
+
+    def action_lm_update(self) -> None:
+        """Update every enabled list (or show the run that is already going)."""
+        self._lm_start_update({}, "update all lists")
+
+    def action_lm_update_one(self) -> None:
+        """Update only the highlighted list; the others use their cached copy."""
+        if (ln := self._lm_selected()) is not None and ln.kind == "list":
+            self._lm_start_update({"only": [ln.name]}, f"update {ln.name}")
+
+    def action_lm_dry(self) -> None:
+        """Download and build everything but install nothing."""
+        self._lm_start_update({"dry_run": True}, "dry run")
+
+    def action_lm_force(self) -> None:
+        """Update even if nothing looks changed."""
+        self._lm_start_update({"force": True}, "update all lists (force)")
+
+    def _lm_start_update(self, params: dict[str, object], label: str) -> None:
+        job = self.reader.active_job("update")
+        if job is not None:
+            jid, label = job.id, job.detail or label
+        else:
+            jid_or_none = self._lm_queue("update", params, label)
+            if jid_or_none is None:
+                return
+            jid = jid_or_none
+            del self._lm_jobs[jid]  # the run screen reports it, not a toast
+        snap = self._lm_snapshot()
+        names = [ln.name for ln in snap.lines if ln.kind == "list"]
+        typical = self._lm_typical_seconds()
+        self.push_screen(
+            lm.RunScreen(self.reader, jid, names, typical), lambda _r: self.refresh_data()
+        )
+
+    def _lm_typical_seconds(self) -> int | None:
+        """How long the last full, successful update took (for the "typical" hint)."""
+        for j in self.reader.recent_jobs("update", 8):
+            if j.state == "done" and j.detail.startswith("update all") and j.started and j.finished:
+                return j.finished - j.started
+        return None
+
+    def _lm_status_text(self, now: int) -> Text:
+        job = self.reader.active_job("update")
+        return lm.status_line(
+            self._lm_snapshot(),
+            now,
+            self.cfg.tz,
+            dirty=bool(self.reader.meta("lm_dirty")),
+            job=job,
+            phase=self.reader.job_phase(job.id) if job else "",
+        )
+
+    def _bt_refresh_manage(self, summary: Static) -> None:
+        """Manage mode: the blocklists.env table plus the status line."""
+        now = self.reader.now()
+        snap = self._lm_snapshot()
+        t = Text(" Manage blocklists ", style="bold reverse")
+        t.append(
+            "  space on/off  a add  e edit  d delete  J/K move  c check  u update  Esc back",
+            style="dim",
+        )
+        t.append("\n")
+        t.append_text(self._lm_status_text(now))
+        summary.update(t)
+        table = self.query_one("#lm-table", DataTable)
+        cursor_key = self._bt_cursor_key(table)
+        labels, rows = lm.config_rows(snap, self._bt_width or self.size.width or 160)
+        buf = _Rows()
+        for key, cells in rows:
+            buf.add_row(*cells, key=key)
+        buf.fill(table, *labels)
+        if table.row_count and cursor_key:
+            with contextlib.suppress(Exception):
+                table.move_cursor(row=table.get_row_index(cursor_key))
+
     def action_export(self) -> None:
         """Write the current view to CSV and JSON under the exports dir (rate-limited)."""
         if not self._bt_export_cooldown.ready():
@@ -1513,6 +1781,6 @@ class BlocktopApp(App[None]):
         self.notify(f"exported {base.name}.csv/.json")
 
 
-def run(cfg: Config) -> None:
-    """Run the TUI."""
-    BlocktopApp(cfg).run()
+def run(cfg: Config, surface: str = "tui") -> None:
+    """Run the TUI (``surface`` ``"web"`` when served to a browser)."""
+    BlocktopApp(cfg, surface).run()
