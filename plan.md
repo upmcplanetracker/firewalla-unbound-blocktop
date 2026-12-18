@@ -518,3 +518,26 @@ README: one line under "Works with firewalla-huge-blocklists" (optional list man
 
 ### 36.9 Defaults chosen (change before building if wrong)
 Edits apply immediately, runs are manual · delete and disable are separate · no auto-run after an edit · web gate default off · schedule editing deferred to P4 · `--only` re-downloads just that list but the whole set is still deduped, tested and installed.
+
+### 36.10 Progress feedback during add / change / enable / delete / update (supersedes the update-screen bullet in §36.3)
+Every list change only takes effect through a run, and a run is slow (downloads, conversion of hundreds of thousands of domains, dedupe, throwaway-Unbound test, install, restart, verify; minutes on a big set). The UI must never look idle.
+
+**Script side: `--progress` (add to §36.2 / v3.2.0).** With it, the script also prints stable machine lines next to the normal log: `##PROGRESS {"phase":"fetch","list":"oisd_big","i":2,"n":5,"state":"start|ok|failed|kept","domains":251234,"prev":249870}`. Phases, in order: `lock` → `recover` → `fetch` (per list) → `build` (convert/dedupe) → `plan` (files to add/replace/remove, with counts) → `test` (throwaway Unbound) → `install` → `restart` → `verify` → `done` (`result`, exit code). blocktop never parses the human log text for state; it only shows it. Without `--progress` support (older script) the screen degrades to the raw log with a timer.
+
+**Run screen (modal, opens automatically after Save when you choose "Apply now"; also from `u`/`U`/`D`/`F`)**
+- Phase stepper across the top: `✓ fetch  ✓ build  ● test  ○ install  ○ restart  ○ verify`, current phase highlighted with a spinner and its own elapsed time.
+- Per-list table, one row per list in env order: state (`waiting` · `downloading` spinner · `converting` · `✓ ok` · `✗ failed, kept previous` · `removed` for deleted/disabled lists), domains now vs previous with delta (`251,234 (+1,364)`), source host. Rows for lists being added, changed (URL) or removed are tagged `new` / `changed` / `removing`, so the edit you just made is visibly the thing being processed.
+- Overall bar: determinate during `fetch` (lists done / total), then phase steps; indeterminate pulse inside long phases (`build`, `test`, `verify`) so it visibly moves. Total elapsed timer and "typical: Nm" from the last run's duration, kept in `manage_events`.
+- Heartbeat: the script's output is the liveness signal. If no line for 20 s the status line says `still working in <phase> (no output for 20 s)`, in yellow after 60 s, never a frozen screen. SSH loss is shown as `connection lost - the update continues on the Firewalla`, then blocktop polls `--status --json` (`running`, `last_run`) until it finishes and shows the result.
+- Impact banners at the right moment: before `restart` "Unbound restarting - DNS cache is cleared"; during `verify` "checking that a blocked domain returns 0.0.0.0"; on rollback a red banner "rolled back - previous lists restored".
+- Raw log pane toggled with `l` (follows the tail), so nothing is hidden.
+- Finish: green/yellow/red result banner (ok / partial: some lists kept previous / failed or rolled back), per-list result, total domains, duration, then an automatic pull so `6 Lists` shows the new counts. `Esc` detaches (run continues remotely, header shows `⟳ list update: <phase>` until done); `Enter` closes when finished.
+- Terminal bell/notification is not used; if `NOTIFY_URL` is set, a finished run optionally sends one status line (no domains, no URLs), `NOTIFY_ON_UPDATE=off` by default.
+
+**Smaller waits**
+- `Check URL`: spinner, bytes downloaded, then format/domains/verdict; cancellable with `Esc`.
+- Save to `blocklists.env`: steps shown as `validating → saving → backup` (sub-second normally).
+- After Save of an add/change/delete/enable/disable: footer toast and a prompt `Apply now (u) · Later`; choosing Later leaves the `N pending` badge (changed rows marked `+ new`, `~ changed`, `- removing`) on the manage table.
+- Manage-table rows being processed by a detached run show a live spinner and state.
+
+**Tests**: stub script emits `##PROGRESS` sequences (normal, one list failing, rollback, slow/no output, connection drop mid-run, old script without `--progress`); Textual pilot asserts stepper/row states, stall banners (fake clock), detach/reattach, result banners; script repo tests assert the phase order and that `--progress` leaves normal output unchanged.
