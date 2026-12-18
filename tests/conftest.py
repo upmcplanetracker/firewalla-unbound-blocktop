@@ -259,6 +259,7 @@ D="__FIX__"
 echo "$*" >> "__ARGS__"
 case "$1" in
   --status) cat "$D/status.json" ;;
+  --list-env) cat "$D/list-env.json" ;;
   --validate)
     if grep -q '^bad' "$3"; then cat "$D/validate-bad.json"; exit 2; fi
     cat "$D/validate-ok.json" ;;

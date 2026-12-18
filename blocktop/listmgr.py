@@ -266,6 +266,10 @@ class ListManager:
         """Lists, schedule and last run (``--status --json``, no root)."""
         return parse_status(self._json(f"--status --json --env {self._env}", "status"))
 
+    def list_env(self) -> list[EnvLine]:
+        """The env file as the script parses it (``--list-env``): lists, catalog, errors."""
+        return parse_list_env(self._json(f"--list-env --env {self._env}", "list-env"))
+
     def read_env(self) -> str:
         """The live ``blocklists.env`` text."""
         rc, out, err = self.remote.run_rc(f"cat -- {self._env}", timeout=30)

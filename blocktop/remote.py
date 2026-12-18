@@ -13,10 +13,12 @@ The ``prefix`` argv is ``ssh … user@host`` in production; tests substitute
 from __future__ import annotations
 
 import ipaddress
+import queue
 import re
 import shlex
 import subprocess
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -194,7 +196,9 @@ class Remote:
         self, cmd: str, timeout: float, on_line: Callable[[str, bool], None]
     ) -> tuple[int, str]:
         """Run ``cmd`` and call ``on_line(line, is_stderr)`` for every output line as it
-        arrives. Returns ``(exit code, stderr tail)``. Killed after ``timeout`` seconds."""
+        arrives, on the calling thread (so it may use thread-bound objects such as a SQLite
+        connection). Returns ``(exit code, stderr tail)``; the process is killed after
+        ``timeout`` seconds."""
         argv = [*self.prefix, cmd]
         try:
             proc = subprocess.Popen(
@@ -208,31 +212,36 @@ class Remote:
             )
         except OSError as exc:
             raise RemoteError("exec", exc.strerror or str(exc)) from exc
-        tail: list[str] = []
+        lines: queue.Queue[tuple[str, bool] | None] = queue.Queue()
 
         def pump(pipe: IO[str], is_err: bool) -> None:
             for raw in pipe:
-                line = raw.rstrip("\n")
-                if is_err:
-                    tail.append(line)
-                    del tail[:-20]
-                on_line(line, is_err)
+                lines.put((raw.rstrip("\n"), is_err))
+            lines.put(None)  # this pipe is done
 
-        threads = [
-            threading.Thread(target=pump, args=(proc.stdout, False), daemon=True),
-            threading.Thread(target=pump, args=(proc.stderr, True), daemon=True),
-        ]
-        for t in threads:
-            t.start()
-        try:
-            rc = proc.wait(timeout=timeout)
-        except subprocess.TimeoutExpired as exc:
-            proc.kill()
-            proc.wait()
-            raise RemoteError("timeout", f"command exceeded {timeout:.0f}s") from exc
-        finally:
-            for t in threads:
-                t.join(timeout=5)
+        for pipe, is_err in ((proc.stdout, False), (proc.stderr, True)):
+            threading.Thread(target=pump, args=(pipe, is_err), daemon=True).start()
+        tail: list[str] = []
+        deadline = time.monotonic() + timeout
+        open_pipes = 2
+        while open_pipes:
+            try:
+                item = lines.get(timeout=0.5)
+            except queue.Empty:
+                if time.monotonic() > deadline:
+                    proc.kill()
+                    proc.wait()
+                    raise RemoteError("timeout", f"command exceeded {timeout:.0f}s") from None
+                continue
+            if item is None:
+                open_pipes -= 1
+                continue
+            text, is_err = item
+            if is_err:
+                tail.append(text)
+                del tail[:-20]
+            on_line(text, is_err)
+        rc = proc.wait()
         if rc == 255 and self.prefix and self.prefix[0] == "ssh":
             raise RemoteError(_classify("\n".join(tail)), tail[-1] if tail else "ssh failed")
         return rc, "\n".join(tail)

@@ -1,0 +1,234 @@
+"""Worker for list-management jobs (runs in its own thread inside the daemon).
+
+The UI never opens SSH: it queues rows in ``manage_jobs`` and reads progress from
+``manage_events``. This worker claims them one at a time and runs them through
+:class:`blocktop.listmgr.ListManager`. It has its own database connection and thread because
+an update run takes minutes and must not stall pulls or the daemon heartbeat.
+
+It also keeps a snapshot of ``--status`` / ``--list-env`` in ``meta`` (``list_status``,
+``list_env``, ``list_error``) so the Lists view works without any SSH of its own.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import logging
+import sqlite3
+import threading
+import time
+from collections.abc import Callable
+from typing import Any
+
+from blocktop import envfile, listmgr, store
+from blocktop.config import Config
+from blocktop.listmgr import ListManager, ListMgrError
+from blocktop.remote import RemoteError
+
+log = logging.getLogger(__name__)
+
+STATUS_EVERY = 300  # seconds between background snapshots
+POLL_SECONDS = 1.0
+MAX_LOG_EVENTS = 3000  # per job; a run prints a few hundred lines
+SUDO_HINT = (
+    "passwordless sudo for update_dns.sh is not set up on the Firewalla (sudo -n failed): "
+    "see docs/BLOCKLISTS.md"
+)
+
+
+def _dump(value: object) -> str:
+    return json.dumps(value, separators=(",", ":"), default=str)
+
+
+def describe_edit(p: dict[str, Any]) -> str:
+    """Masked one-line summary of an edit (what the audit trail shows)."""
+    op, name = str(p.get("op", "?")), str(p.get("name", "?"))
+    extra = ""
+    if p.get("url"):
+        extra = f" {listmgr.mask_url(str(p['url']))}"
+    if op == "toggle":
+        extra = " on" if p.get("enabled") else " off"
+    elif op == "move":
+        extra = " up" if int(p.get("step", 0)) < 0 else " down"
+    return f"{op} {name}{extra}"
+
+
+def apply_op(text: str, p: dict[str, Any]) -> str:
+    """Apply one edit op (from a job's params) to the env text."""
+    op, name = p.get("op"), str(p.get("name", ""))
+    if op == "toggle":
+        return envfile.set_enabled(text, name, bool(p.get("enabled")))
+    if op == "add":
+        return envfile.add(
+            text,
+            name,
+            str(p.get("url", "")),
+            str(p["output"]) if p.get("output") else None,
+            description=str(p.get("description", "")),
+        )
+    if op == "edit":
+        return envfile.edit(
+            text,
+            name,
+            url=str(p["url"]) if p.get("url") else None,
+            output=str(p["output"]) if p.get("output") else None,
+        )
+    if op == "delete":
+        return envfile.delete(text, name)
+    if op == "move":
+        return envfile.move(text, name, -1 if int(p.get("step", 0)) < 0 else 1)
+    raise envfile.EnvEditError(f"unknown edit: {op}")
+
+
+class ManageWorker:
+    """Claims and runs ``manage_jobs``. ``step()`` does one unit of work (used by tests)."""
+
+    def __init__(
+        self,
+        cfg: Config,
+        conn: sqlite3.Connection,
+        mgr: ListManager,
+        stop: threading.Event | None = None,
+        clock: Callable[[], float] = time.time,
+    ) -> None:
+        self.cfg = cfg
+        self.conn = conn
+        self.mgr = mgr
+        self.stop = stop or threading.Event()
+        self.clock = clock
+        self._next_status = 0.0
+        store.job_recover(conn, int(clock()))
+
+    # ------------------------------------------------------------ loop
+
+    def run_forever(self) -> None:
+        """Poll until ``stop`` is set. A failing job never kills the loop."""
+        while not self.stop.is_set():
+            try:
+                if not self.step():
+                    self.stop.wait(POLL_SECONDS)
+            except sqlite3.Error:
+                log.exception("manage: database error")
+                self.stop.wait(POLL_SECONDS)
+            except Exception:
+                log.exception("manage: unexpected error")
+                self.stop.wait(POLL_SECONDS)
+
+    def step(self) -> bool:
+        """Run one queued job, else refresh the snapshot if it is due. True if work was done."""
+        now = int(self.clock())
+        job = store.job_claim(self.conn, now)
+        if job is not None:
+            self.execute(job)
+            return True
+        if now >= self._next_status:
+            self.snapshot()
+            return True
+        return False
+
+    # ------------------------------------------------------------ snapshot
+
+    def snapshot(self) -> bool:
+        """Store the script's status and the env file lines for the UI. False on failure."""
+        self._next_status = self.clock() + STATUS_EVERY
+        try:
+            status = self.mgr.status()
+            lines = self.mgr.list_env()
+        except (ListMgrError, RemoteError) as exc:
+            store.meta_set(self.conn, list_error=str(exc)[:300])
+            return False
+        store.meta_set(
+            self.conn,
+            list_status=_dump({"at": int(self.clock()), **dataclasses.asdict(status)}),
+            list_env=_dump([dataclasses.asdict(ln) for ln in lines]),
+            list_error=None,
+        )
+        return True
+
+    # ------------------------------------------------------------ jobs
+
+    def execute(self, job: store.Job) -> None:
+        """Run one claimed job and record how it ended."""
+        try:
+            params = json.loads(job.params or "{}")
+            if job.kind != "refresh" and job.source == "web" and not self.cfg.list_manage_web:
+                raise ListMgrError("list management from the web UI is off (LIST_MANAGE_WEB)")
+            handler = {
+                "refresh": self._refresh,
+                "check_url": self._check_url,
+                "edit": self._edit,
+                "update": self._update,
+            }[job.kind]
+            ok, result = handler(job, params)
+        except (ListMgrError, RemoteError, envfile.EnvEditError) as exc:
+            ok, result = False, {"error": str(exc)}
+        except Exception as exc:  # a bug: fail the job, keep the worker alive
+            log.exception("manage: job %s crashed", job.id)
+            ok, result = False, {"error": f"internal: {type(exc).__name__}"}
+        store.job_finish(self.conn, job.id, int(self.clock()), ok, _dump(result))
+        log.info("manage: %s %s -> %s", job.kind, job.detail, "ok" if ok else "failed")
+
+    def _refresh(self, _job: store.Job, _p: dict[str, Any]) -> tuple[bool, dict[str, Any]]:
+        ok = self.snapshot()
+        err = store.meta_get(self.conn, "list_error")
+        return ok, {} if ok else {"error": err or "refresh failed"}
+
+    def _check_url(self, _job: store.Job, p: dict[str, Any]) -> tuple[bool, dict[str, Any]]:
+        res = self.mgr.check_url(str(p.get("url", "")))
+        out = dataclasses.asdict(res)
+        out["url"] = listmgr.mask_url(res.url)
+        return res.ok, out
+
+    def _edit(self, job: store.Job, p: dict[str, Any]) -> tuple[bool, dict[str, Any]]:
+        text = self.mgr.read_env()
+        new = apply_op(text, p)
+        if new == text:
+            return True, {"changed": False, "message": "nothing to change"}
+        res = self.mgr.apply_env(envfile.sha(text), new)
+        self.snapshot()
+        out: dict[str, Any] = {
+            "changed": res.ok,
+            "message": res.message,
+            "errors": res.errors,
+            "backup": res.backup,
+        }
+        if not res.ok:
+            out["error"] = res.message
+        store.job_event(self.conn, job.id, int(self.clock()), "log", describe_edit(p))
+        return res.ok, out
+
+    def _update(self, job: store.Job, p: dict[str, Any]) -> tuple[bool, dict[str, Any]]:
+        logged = 0
+        last: dict[str, Any] = {}
+
+        def on_event(ev: dict[str, Any]) -> None:
+            nonlocal last
+            if ev.get("phase") == "done":
+                last = ev
+            store.job_event(self.conn, job.id, int(self.clock()), "progress", _dump(ev))
+
+        def on_log(line: str) -> None:
+            nonlocal logged
+            if logged < MAX_LOG_EVENTS:
+                logged += 1
+                store.job_event(self.conn, job.id, int(self.clock()), "log", line[:500])
+
+        rc, err = self.mgr.run_update(
+            on_event,
+            on_log,
+            dry_run=bool(p.get("dry_run")),
+            force=bool(p.get("force")),
+            only=[str(n) for n in p.get("only", [])],
+        )
+        # The script rewrote its list files: have the next pull re-index them.
+        store.request_pull(self.conn, "manual", int(self.clock()))
+        self.snapshot()
+        if rc not in (0, 2) and "password is required" in err:
+            raise ListMgrError(SUDO_HINT)
+        result = {
+            "exit": rc,
+            "outcome": last.get("outcome", "failed" if rc else "ok"),
+            "changed": last.get("changed", 0),
+            "stderr": err[-300:] if rc not in (0, 2) else "",
+        }
+        return rc in (0, 2), result
