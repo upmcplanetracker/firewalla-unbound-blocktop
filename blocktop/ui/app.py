@@ -23,8 +23,12 @@ from textual.containers import Grid, Vertical, VerticalScroll
 from textual.content import Content
 from textual.css.query import NoMatches
 from textual.dom import DOMNode
+from textual.geometry import Region, Size
+from textual.layout import ArrangeResult, Layout
+from textual.layouts.horizontal import HorizontalLayout
 from textual.screen import ModalScreen, Screen
 from textual.timer import Timer
+from textual.widget import Widget
 from textual.widgets import ContentSwitcher, DataTable, Footer, Input, Sparkline, Static
 from textual.widgets._footer import FooterKey  # not re-exported by textual.widgets
 
@@ -664,9 +668,52 @@ class FilterInput(Input):
 _HIDDEN_COMMANDS = frozenset({"Screenshot", "Quit"})
 
 
+class WrapLayout(HorizontalLayout):
+    """Horizontal layout that starts a new row when the next child would overflow.
+
+    Children are laid out exactly as ``HorizontalLayout`` does (same widths and gaps), then
+    cut into rows between children, so a footer entry is never split or pushed off-screen.
+    """
+
+    name = "wrap"
+
+    def arrange(
+        self, parent: Widget, children: list[Widget], size: Size, greedy: bool = True
+    ) -> ArrangeResult:
+        """Place ``children`` left to right, wrapping before any child that doesn't fit."""
+        placements = super().arrange(parent, children, size, greedy)
+        if not placements:
+            return placements
+        row_height = max(p.region.height for p in placements)
+        out: ArrangeResult = []
+        x, row, prev_right = 0, 0, 0
+        for p in placements:
+            width = p.region.width
+            gap = p.region.x - prev_right if out else 0  # margin the horizontal layout left
+            prev_right = p.region.right
+            if out and x + gap + width > size.width:
+                row, x, gap = row + 1, 0, 0
+            x += gap
+            out.append(p._replace(region=Region(x, row * row_height, width, p.region.height)))
+            x += width
+        return out
+
+
 class ToggleFooter(Footer):
     """Footer of the main screen: re-lights the toggles that are on (Pause, Group, Expand)
-    each time it rebuilds its entries, which would otherwise drop the highlight."""
+    each time it rebuilds its entries, which would otherwise drop the highlight.
+
+    Entries wrap onto extra rows on narrow screens (``WrapLayout``) instead of running off
+    the right edge; the footer grows to as many rows as it needs."""
+
+    DEFAULT_CSS = """
+    ToggleFooter { height: auto; overflow: hidden; }
+    """
+
+    @property
+    def layout(self) -> Layout:
+        """Wrap instead of the CSS ``horizontal`` layout the stock footer uses."""
+        return WrapLayout()
 
     async def recompose(self) -> None:
         """Rebuild the entries, then mark the active toggles."""
