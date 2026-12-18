@@ -66,7 +66,7 @@ class ListRun:
 
     @property
     def delta(self) -> int | None:
-        """Domains gained (+) or lost (−) against the previous run."""
+        """Domains gained (+) or lost (-) against the previous run."""
         if self.domains is None or self.prev is None:
             return None
         return self.domains - self.prev
