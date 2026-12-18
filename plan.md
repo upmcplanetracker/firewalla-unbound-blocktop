@@ -460,7 +460,7 @@ Tests there (`tests/run_tests.sh`): each flag against a fake tree; `--list-env` 
 | `LIST_MANAGE_WEB` | `off` | Allow the above in the web UI |
 | `LIST_SCRIPT` | `/home/pi/update_dns.sh` | |
 | `LIST_ENV_FILE` | `/home/pi/.firewalla/config/blocklists.env` | |
-| `LIST_UPDATE_TIMEOUT` | `1800` | s; the UI gives up waiting, the run on the Firewalla continues |
+| `LIST_UPDATE_TIMEOUT` | `900` | s; the UI gives up waiting, the run on the Firewalla continues |
 | `LIST_ENV_BACKUPS` | `10` | `blocklists.env.bak.<epoch>` kept next to it (outside `unbound_local/`, so Unbound never loads them) |
 `check-config` verifies the paths are well formed; it does not contact the Firewalla.
 
@@ -503,7 +503,7 @@ Tests there (`tests/run_tests.sh`): each flag against a fake tree; `--list-env` 
 Release v2.0.0 = P1–P3 (renamed from v1.4.0).
 
 **Built differently from the design above (2026-12-18):**
-- The UI never opens SSH. It queues jobs in `manage_jobs`; a worker thread in the daemon (own DB connection) runs them via `listmgr` and stores progress in `manage_events` and a status snapshot in `meta` (`lm_*`). Reason: an update takes up to 30 min and must not block pulls or trip the watchdog; the UI stays database-only.
+- The UI never opens SSH. It queues jobs in `manage_jobs`; a worker thread in the daemon (own DB connection) runs them via `listmgr` and stores progress in `manage_events` and a status snapshot in `meta` (`lm_*`). Reason: an update takes minutes (longer than PULL_TIMEOUT_SECONDS) and must not block pulls or trip the watchdog; the UI stays database-only.
 - Edits are small ops (toggle/add/edit/delete/move) applied by the worker against the live file, so the compare-and-swap happens where the file is read; no env text or URL travels through the UI.
 - No separate "audit" table: finished jobs keep a masked `detail` (30 days) and wipe their parameters. Pending = `meta.lm_dirty` (set by a saved edit, cleared by a full non-dry update).
 - All of it needs `LIST_MANAGE=on`, including the read-only status (P1), because the status comes from the daemon's snapshot. Default behaviour is unchanged.

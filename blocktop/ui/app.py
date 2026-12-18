@@ -1595,7 +1595,7 @@ class BlocktopApp(App[None]):
             return None
         self._lm_jobs[jid] = (detail, op)
         if self._lm_timer is None:
-            self._lm_timer = self.set_interval(0.5, self._lm_poll)
+            self._lm_timer = self.set_interval(0.3, self._lm_poll)
         return jid
 
     def _lm_edit_job(self, params: dict[str, object]) -> None:

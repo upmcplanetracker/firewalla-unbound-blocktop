@@ -145,7 +145,7 @@ class Config:
     list_manage_web: bool = False
     list_script: str = DEFAULT_LIST_SCRIPT
     list_env_file: str = DEFAULT_LIST_ENV
-    list_update_timeout: int = 1800
+    list_update_timeout: int = 900
     list_env_backups: int = 10
     # Misc
     log_level: str = "INFO"
@@ -477,7 +477,7 @@ def load(env: Mapping[str, str] | None = None, *, require_ssh: bool = True) -> C
         list_manage_web=e.bool_("LIST_MANAGE_WEB", False),
         list_script=e.str_("LIST_SCRIPT", DEFAULT_LIST_SCRIPT, _SAFE_REMOTE_PATH),
         list_env_file=e.str_("LIST_ENV_FILE", DEFAULT_LIST_ENV, _SAFE_REMOTE_PATH),
-        list_update_timeout=e.int_("LIST_UPDATE_TIMEOUT", 1800, 60, 21600),
+        list_update_timeout=e.int_("LIST_UPDATE_TIMEOUT", 900, 60, 21600),
         list_env_backups=e.int_("LIST_ENV_BACKUPS", 10, 1, 100),
         log_level=e.str_("LOG_LEVEL", "INFO", choices=("DEBUG", "INFO", "WARNING", "ERROR")),
         run_dir=Path(e.str_("RUN_DIR", "/tmp/blocktop")),  # noqa: S108 - tmpfs in container

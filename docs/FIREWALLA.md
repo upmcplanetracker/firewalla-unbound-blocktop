@@ -78,7 +78,7 @@ Only with `LIST_MANAGE=on`. `<S>` is `LIST_SCRIPT`, `<E>` is `LIST_ENV_FILE`, bo
 
 ## Blocklists
 
-blocktop reads (never writes) the list files in `unbound_local/`, e.g. those built by [firewalla-huge-blocklists](https://github.com/upmcplanetracker/firewalla-huge-blocklists), to show which list blocked each domain. See [BLOCKLISTS.md](BLOCKLISTS.md).
+blocktop reads (never writes) the list files in `unbound_local/`, e.g. those built by [firewalla-huge-blocklists](https://github.com/upmcplanetracker/firewalla-huge-blocklists), to show which list blocked each domain. It never writes them: with `LIST_MANAGE=on` it edits `blocklists.env` and runs `update_dns.sh`, which writes them (see [Managing lists](#managing-lists-list_manageon) above). See [BLOCKLISTS.md](BLOCKLISTS.md).
 
 ## Allowing a domain
 

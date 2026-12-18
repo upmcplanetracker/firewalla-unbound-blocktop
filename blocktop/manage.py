@@ -28,7 +28,7 @@ from blocktop.remote import RemoteError
 log = logging.getLogger(__name__)
 
 STATUS_EVERY = 300  # seconds between background snapshots
-POLL_SECONDS = 1.0
+POLL_SECONDS = 0.3
 MAX_LOG_EVENTS = 3000  # per job; a run prints a few hundred lines
 SUDO_HINT = (
     "passwordless sudo for update_dns.sh is not set up on the Firewalla (sudo -n failed): "
