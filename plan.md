@@ -423,3 +423,121 @@ Branch `feat/filter-esc-back`. The `/` filter box gave no hint how to leave it (
 - Maximize (palette) had no visible way back: while a widget is maximized the footer shows `esc Back` first (`check_action` hides it otherwise, so Esc still clears the filter).
 - `^k` toggles the keys panel (palette → Keys), first in the footer, lit while shown. `^f` toggles maximize, lit while maximized; `^m` is impossible (Ctrl+M is Enter in terminals).
 - Palette: Screenshot removed (writes an SVG inside the container; in the web UI it opened a blank tab and printed terminal codes), Quit removed (`q`).
+
+## 36. Manage blocklists from the Lists view (v1.4, 2026-12-17)
+Branch `feat/list-management`. Needs firewalla-huge-blocklists `update_dns.sh` v3.2.0 (branch `feat/machine-interface`, §36.2). Goal: from `6 Lists`, see every list's state, add / edit / enable / disable / delete / reorder lists in `blocklists.env`, and pull new copies (all, or one list) with live progress, without SSHing in by hand.
+
+### 36.1 Decisions
+| Question | Decision |
+|---|---|
+| Where does the logic live? | **On the Firewalla, in `update_dns.sh`.** blocktop is a remote control. Porting convert/dedupe/test/install/rollback to Python would duplicate ~1,800 lines of root-side safety code, and the Unbound test + atomic install + rollback must run on the box anyway |
+| Who owns the `blocklists.env` grammar? | The script. blocktop edits lines but asks the script to parse and validate (`--list-env`, `--validate`). Light client-side prechecks (name, `http(s)://`, `.conf`) are for instant feedback only |
+| Scope | Day-2 operations only. **Out of blocktop:** installing/downloading the script, creating the first `blocklists.env`, DoT config, Unbound cache sizing. Those stay in firewalla-huge-blocklists docs; blocktop's prerequisite line says "update_dns.sh installed" |
+| Default | `LIST_MANAGE=off`. Read-only status (§36.5 P1) works without it |
+| Edits vs running | Edits write `blocklists.env` at once (no effect on DNS until a run). Header shows "N pending" = env differs from installed files. No staged buffer to lose |
+| Priority | Order in `blocklists.env` = DEDUPE priority = attribution credit (BLOCKLISTS.md). Reorder is a first-class action with that explained in the UI |
+| Web UI | Management keys **hidden in the web UI** unless `LIST_MANAGE_WEB=on` (web has no login and the LAN can reach it; this feature writes config and runs a root script). `/api/summary` stays read-only |
+| Root | `sudo -n /home/pi/update_dns.sh …` as `pi`. `-n` fails fast if sudo wants a password. The pull key is already `pi`, so the key gains no new power; the new exposure is the UI, hence the web gate |
+
+### 36.2 Contract: firewalla-huge-blocklists v3.2.0 (separate PR there)
+All new modes reuse existing functions (`parse_env_file`, `normalise_to_domains`, `load_state`, `show_status`). No new grammar, no behaviour change without a flag. JSON has `"schema":1`; blocktop refuses unknown major schema and `--version` < 3.2.0 (list view stays read-only with "update update_dns.sh").
+| Flag | Root | Output / effect |
+|---|---|---|
+| `--version` | no | `firewalla-huge-blocklists update_dns.sh v3.2.0` (exists) |
+| `--status --json` | no | `{schema, version, unbound{running,port,rss_mb}, last_run{ts,result}, pending_install, rolled_back, running, schedule{cron,in_user_crontab,live,old_root_entry}, stale_days, lists[{name,url,output,enabled:true,last_success,entries,age_days,stale,result}]}`. `running` = flock probe of `LOCK_FILE` |
+| `--list-env [--env F]` | no | One object per env line: `{line, kind: list\|disabled\|comment\|blank\|error, name,url,output, description, error}`. `disabled` = a commented line that parses as a list (the template's catalog). `description` = directly preceding `# …` line |
+| `--validate [--env F]` | no | Same checks as a real run (duplicates, outputs inside `unbound_local/`, reserved names); JSON errors; exit 0 ok / 2 invalid. Never touches state |
+| `--check-url URL` | no | Download (cap `CHECK_MAX_MB`, default 64, retries as a run), HTML check, format detection per line, valid/rejected counts, `MIN_ENTRIES` verdict, first 5 domains. Writes nothing outside a temp dir |
+| `--only NAME[,NAME]` | yes | Re-download only these lists; the others come from `cache/*.domains` (`previous_domains` already falls back to it). Dedupe, config test, install, verify, rollback unchanged. Unknown name → exit 1 before any change |
+| `--install-cron` / `--remove-cron` | yes | exist (P4) |
+Tests there (`tests/run_tests.sh`): each flag against a fake tree; `--list-env` on the shipped `blocklists.env` (catalog entries = `disabled`); `--only` leaves other lists' files byte-identical; `--validate` accepts exactly what `parse_env_file` accepts (same function). Docs: CONFIGURATION.md "Machine-readable interface"; README stays short (one line).
+
+### 36.3 blocktop design
+**Config** (all ENV, `_FILE` variants as elsewhere, on/off words per §27, paths through `_SAFE_REMOTE_PATH`)
+| Variable | Default | |
+|---|---|---|
+| `LIST_MANAGE` | `off` | Show manage mode, allow edits and runs |
+| `LIST_MANAGE_WEB` | `off` | Allow the above in the web UI |
+| `LIST_SCRIPT` | `/home/pi/update_dns.sh` | |
+| `LIST_ENV_FILE` | `/home/pi/.firewalla/config/blocklists.env` | |
+| `LIST_UPDATE_TIMEOUT` | `1800` | s; the UI gives up waiting, the run on the Firewalla continues |
+| `LIST_ENV_BACKUPS` | `10` | `blocklists.env.bak.<epoch>` kept next to it (outside `unbound_local/`, so Unbound never loads them) |
+`check-config` verifies the paths are well formed; it does not contact the Firewalla.
+
+**New module `blocktop/listmgr.py`** (keeps `remote.py` read-mostly; it calls `Remote._run`, extended with `data: bytes | None` for stdin).
+- `status()`, `env_lines()`, `check_url(url)`, `validate(candidate)`, `apply_env(new_text, expect_sha)`, `run_update(only, dry_run, force, on_line)`.
+- **User text never goes in a command string.** URLs/names/outputs travel only as file bytes on stdin; the script validates them. Only integers, `NAME` lists (`[A-Za-z0-9_.-]+`, re-checked, `shlex.quote`d) and fixed flags reach argv.
+- Edit flow (`apply_env`): `sha256sum` live file at open → edit lines in memory → `cat > ENV.new.<pid>` (stdin) → `--validate --env ENV.new.<pid>` → `[ "$(sha256sum < ENV)" = <sha> ] && cp -p ENV ENV.bak.<epoch> && mv -f ENV.new.<pid> ENV` → prune backups (strict name pattern). A changed sha (you edited with nano meanwhile) aborts with "changed on the Firewalla, reload". Failure removes the temp file. New file is `pi`-owned like the script's own (`set_owner`).
+- **Line editor** (`blocktop/envfile.py`, pure Python): keeps every line byte-for-byte (comments, CRLF, BOM, blank lines, unknown text) except the touched one. Toggle = add/remove leading `# `. Delete = list line plus its directly preceding description comment when that comment is not itself list-shaped and is preceded by a blank line/file start. Move = swap with neighbouring *list* line (enabled or disabled) carrying its description. Add = append after the last list line, or before the cursor row. Name already present as `disabled` → offer Enable instead. Output defaults to `<name>.conf`.
+- **Run flow**: `ssh … sudo -n <script> [--dry-run] [--force] [--only A,B]` (no `--quiet`, so progress is on stdout, no PTY, `-T` as today). Lines stream to the UI. Exit 0 ok, 2 partial (previous versions kept), 1 error/rolled back. A dropped SSH session cannot stop the run (script traps HUP/PIPE and logs to its own file). Concurrent run: script's flock says so; UI shows "update already running (started by cron or another session)" from `status().running` and disables run keys. After any run: force a pull so the list index and `6 Lists` refresh at once.
+- **Audit**: new table `manage_events(ts, action, target, detail, ok)` (schema v+1, migration like earlier ones), shown in Health (last 10) and `GET /api/summary` is unchanged. URLs are stored and shown with the query string masked (`?…`), because list URLs can embed tokens; env backups on the Firewalla hold the real text.
+- **Pending**: compare `--list-env` enabled set (+order, +URL) with installed list files/`# Source:` headers: added, disabled/deleted (file will be removed), renamed (shows old as removed), URL changed (shrink check skipped), reordered (credit shifts).
+
+**UI (Lists view, key `6`; existing block-count columns unchanged)**
+- `m` toggles Manage mode (footer entry lit while on, §34). Only when `LIST_MANAGE=on` and, in web, `LIST_MANAGE_WEB=on`; otherwise the key shows why.
+- Manage table: `#` priority · on/off · name · domains · updated · age (⚠ stale) · last result · host/path of URL. Disabled lists dim (the catalog), env errors red with the script's message, description line in the detail strip. Summary line: Unbound state, schedule, last run + result, "N pending", total enabled domains, rolled-back / interrupted warnings (script flags).
+- Keys: `space` enable/disable · `a` add (form: name, URL, output; **Check** runs `--check-url` and shows format, domains, verdict before Save) · `e` edit · `d` delete (confirm lists consequence: file removed next run) · `J`/`K` move · `c` check URL now · `u` update all · `U` update selected only · `D` dry run · `F` force · `R` reload from Firewalla · `Esc` back.
+- Update screen (modal, §23/§29 conventions): confirm step states "Unbound restarts only if something changed; cache is kept otherwise" and offers Dry run / Update; then streams output; `Esc` detaches (run continues remotely); on finish shows exit meaning, per-list result from `status()`, and "new vs previous domains" per list from the script's own log lines.
+- Help screen, footer and `docs/CONFIG.md` key table updated. Narrow screens (§20): manage columns collapse to name · on · age · result.
+
+### 36.4 Safety & failure cases
+| Case | Behaviour |
+|---|---|
+| Script missing / < 3.2.0 / `sudo -n` fails | Manage mode shows the exact reason; reading still works |
+| `blocklists.env` has invalid lines | Shown red; **edits to other lines still allowed**; a run is allowed (script then removes no lists, exit 2) with a banner saying so |
+| Edited by hand meanwhile | sha check refuses, reload offered, nothing lost |
+| Candidate fails `--validate` | Not installed; script's message shown; temp file removed |
+| Download fails / HTML / shrinks > 50% | Script keeps the previous version of that list; run ends 2; UI says which list |
+| Unbound fails after install | Script rolls back (exit 1); UI shows it and `rolled_back` banner; retry needs a change or Force |
+| Two runs (cron + UI) | flock; second reports busy, no queue |
+| Web session | Keys hidden unless `LIST_MANAGE_WEB=on`; every write is audited |
+| `REMOTE_DELETE=false` | Unrelated to logs; blocktop never deletes list files itself (the script does) |
+| Allow-file / DoT conf / `unbound_custom.conf` | Never touched; `OUTPUT_FILE` reserved names enforced by the script |
+
+### 36.5 Phases
+- **P0 (firewalla-huge-blocklists PR)**: §36.2 flags, tests, docs. Release v3.2.0.
+- **P1 read-only, no `LIST_MANAGE` needed**: `status()` in the Lists view (age, result, domains, schedule, running/rolled-back, disabled catalog, env errors) and Health; JSON `lists[]` gains `last_success`/`result`/`stale`. Script absent → today's behaviour.
+- **P2 edit**: `envfile.py`, `apply_env`, add/edit/toggle/delete/move, Check URL, backups, audit, web gate.
+- **P3 run**: update/only/dry-run/force, progress screen, post-run pull, pending indicator.
+- **P4 extras (v1.5)**: schedule modal (`--install-cron`/`--remove-cron`, 5 fields `[0-9*/,-]`), "apply allow" in the drill-down (runs the two commands `allow.py` already builds, same gate), dry-run diff view (planned changes per file).
+Release v1.4.0 = P1–P3.
+
+### 36.6 Tests
+- `tests/fixtures/script-3.2.0/*.json`: real output of the v3.2.0 script (status, list-env, validate ok/bad, check-url ok/html/short), regenerated by a documented command; blocktop never downloads the script in CI.
+- `tests/fake_update_dns.sh`: stub implementing the CLI contract (flags, exit codes, streaming lines, flock-like busy) run through `local_prefix()` against a fake Firewalla tree, like `test_pull.py`.
+- `envfile.py`: round-trip identity for every shipped `blocklists.env`; CRLF/BOM; toggle/delete/move/add golden cases; delete keeps unrelated comments; add duplicate → enable offer.
+- `listmgr.py`: sha-conflict abort, temp cleanup on every failure, backup prune only matches `blocklists.env.bak.<10 digits>`, injection table (names/URLs with `;`, `$()`, newline, quotes never reach argv), `--only` name validation, timeout/detach leaves remote run alone, masked URLs in logs/audit.
+- UI (Textual pilot, as `test_ui.py`): mode toggle, key flows, confirm modals, update screen stream and Esc, web gate hides keys, narrow layout.
+- ruff, mypy strict, pytest; `test_boundaries.py` extended: nothing outside `listmgr.py` can reach the write commands.
+
+### 36.7 Docs
+README: one line under "Works with firewalla-huge-blocklists" (optional list management, off by default) + link. `docs/BLOCKLISTS.md`: "Managing lists" (keys, priority = credit, pending). `docs/CONFIG.md`: the six variables, keys. `docs/FIREWALLA.md`: new rows in "What blocktop runs" (only with `LIST_MANAGE=on`), `sudo -n true` check. `SECURITY.md`: threat-model rows (config write + root script, web gate, URL masking, audit) and the changed statement "installs nothing / never edits its configuration" → "with `LIST_MANAGE=on` it edits `blocklists.env` and runs your `update_dns.sh`". `docs/ARCHITECTURE.md`, `.env.example`, help text.
+
+### 36.8 Verify on the box (before release)
+`ssh pi@fw 'sudo -n true && /home/pi/update_dns.sh --version'` · P1 view matches `--status` · add a bad URL (HTML) → Check rejects, run keeps previous · disable a list → pending shows removal → Dry run lists it → Update removes the file, `6 Lists` shows `(removed)` · kill the UI mid-update (run finishes, log complete) · start cron-style run + UI run (busy) · edit with nano during an open editor (sha abort) · web UI without `LIST_MANAGE_WEB` has no manage keys.
+
+### 36.9 Defaults chosen (change before building if wrong)
+Edits apply immediately, runs are manual · delete and disable are separate · no auto-run after an edit · web gate default off · schedule editing deferred to P4 · `--only` re-downloads just that list but the whole set is still deduped, tested and installed.
+
+### 36.10 Progress feedback during add / change / enable / delete / update (supersedes the update-screen bullet in §36.3)
+Every list change only takes effect through a run, and a run is slow (downloads, conversion of hundreds of thousands of domains, dedupe, throwaway-Unbound test, install, restart, verify; minutes on a big set). The UI must never look idle.
+
+**Script side: `--progress` (add to §36.2 / v3.2.0).** With it, the script also prints stable machine lines next to the normal log: `##PROGRESS {"phase":"fetch","list":"oisd_big","i":2,"n":5,"state":"start|ok|failed|kept","domains":251234,"prev":249870}`. Phases, in order: `lock` → `recover` → `fetch` (per list) → `build` (convert/dedupe) → `plan` (files to add/replace/remove, with counts) → `test` (throwaway Unbound) → `install` → `restart` → `verify` → `done` (`result`, exit code). blocktop never parses the human log text for state; it only shows it. Without `--progress` support (older script) the screen degrades to the raw log with a timer.
+
+**Run screen (modal, opens automatically after Save when you choose "Apply now"; also from `u`/`U`/`D`/`F`)**
+- Phase stepper across the top: `✓ fetch  ✓ build  ● test  ○ install  ○ restart  ○ verify`, current phase highlighted with a spinner and its own elapsed time.
+- Per-list table, one row per list in env order: state (`waiting` · `downloading` spinner · `converting` · `✓ ok` · `✗ failed, kept previous` · `removed` for deleted/disabled lists), domains now vs previous with delta (`251,234 (+1,364)`), source host. Rows for lists being added, changed (URL) or removed are tagged `new` / `changed` / `removing`, so the edit you just made is visibly the thing being processed.
+- Overall bar: determinate during `fetch` (lists done / total), then phase steps; indeterminate pulse inside long phases (`build`, `test`, `verify`) so it visibly moves. Total elapsed timer and "typical: Nm" from the last run's duration, kept in `manage_events`.
+- Heartbeat: the script's output is the liveness signal. If no line for 20 s the status line says `still working in <phase> (no output for 20 s)`, in yellow after 60 s, never a frozen screen. SSH loss is shown as `connection lost - the update continues on the Firewalla`, then blocktop polls `--status --json` (`running`, `last_run`) until it finishes and shows the result.
+- Impact banners at the right moment: before `restart` "Unbound restarting - DNS cache is cleared"; during `verify` "checking that a blocked domain returns 0.0.0.0"; on rollback a red banner "rolled back - previous lists restored".
+- Raw log pane toggled with `l` (follows the tail), so nothing is hidden.
+- Finish: green/yellow/red result banner (ok / partial: some lists kept previous / failed or rolled back), per-list result, total domains, duration, then an automatic pull so `6 Lists` shows the new counts. `Esc` detaches (run continues remotely, header shows `⟳ list update: <phase>` until done); `Enter` closes when finished.
+- Terminal bell/notification is not used; if `NOTIFY_URL` is set, a finished run optionally sends one status line (no domains, no URLs), `NOTIFY_ON_UPDATE=off` by default.
+
+**Smaller waits**
+- `Check URL`: spinner, bytes downloaded, then format/domains/verdict; cancellable with `Esc`.
+- Save to `blocklists.env`: steps shown as `validating → saving → backup` (sub-second normally).
+- After Save of an add/change/delete/enable/disable: footer toast and a prompt `Apply now (u) · Later`; choosing Later leaves the `N pending` badge (changed rows marked `+ new`, `~ changed`, `- removing`) on the manage table.
+- Manage-table rows being processed by a detached run show a live spinner and state.
+
+**Tests**: stub script emits `##PROGRESS` sequences (normal, one list failing, rollback, slow/no output, connection drop mid-run, old script without `--progress`); Textual pilot asserts stepper/row states, stall banners (fake clock), detach/reattach, result banners; script repo tests assert the phase order and that `--progress` leaves normal output unchanged.
