@@ -563,3 +563,22 @@ class RunScreen(Screen[None]):
             err = json.loads(job.result or "{}").get("error", "failed")
             return Text(f" ✘ {err}   Esc to close", style="bold red")
         return Text("")
+
+
+def health_lines(reader: Reader, now: int, tz: ZoneInfo) -> list[str]:
+    """Health-view block: the list manager's status and the audit trail (masked)."""
+    snap = reader.manage_snapshot()
+    st = snap.status
+    if st is None:
+        return [f"List manager: {snap.error or 'waiting for the daemon'}"]
+    last = f"{ago(st.last_run_ts, now)} {st.last_run_result}" if st.last_run_ts else "never"
+    lines = [
+        f"List manager: update_dns.sh v{st.version}, {sum(r.enabled for r in st.lists)} enabled, "
+        f"last run {last}, checked {ago(snap.at, now)}"
+    ]
+    for j in reader.recent_jobs(None, 8):
+        if j.kind in ("edit", "update"):
+            mark = {"done": "✔", "failed": "✘"}.get(j.state, "…")
+            when = fmt_local(j.requested, tz, "%m-%d %H:%M")
+            lines.append(f"  {when} {mark} {j.detail} ({j.source})")
+    return lines

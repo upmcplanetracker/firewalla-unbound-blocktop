@@ -318,6 +318,15 @@ class HelpScreen(ModalScreen[None]):
   ?          This help
   q          Quit
 
+[b]Lists view with LIST_MANAGE=on[/b]
+  m          Manage mode: edit blocklists.env and update lists through
+             update_dns.sh on the Firewalla (Esc leaves)
+  space      Enable / disable      a  Add (^t checks the URL)    e  Edit
+  d          Delete (asks)         J/K  Move down / up (order = who is
+             credited for shared domains)   c  Check the URL downloads
+  u          Update all lists (live progress; Esc detaches, run goes on)
+  U D F      Update one list / dry run / force      R  Reload
+
 [b]Symbols (Domains / TLDs)[/b]
   [red]▲[/]          At least 25% more blocks than the previous period of the same
              length (Last hour: the hour before)
@@ -1160,6 +1169,8 @@ class BlocktopApp(App[None]):
             lines += list_lines(self.reader.lists_all(), st.lists, st.lists_checked, now, cfg.tz)
         if cfg.clients_enabled:
             lines += client_lines(self.reader, st, now)
+        if self.manage_allowed:
+            lines += lm.health_lines(self.reader, now, cfg.tz)
         if st.last_error:
             lines.append(f"Last error: {st.last_error}")
         if st.warnings:

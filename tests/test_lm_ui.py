@@ -187,3 +187,18 @@ async def test_second_update_press_joins_the_running_one(fake_lists) -> None:  #
         n = conn.execute("SELECT COUNT(*) FROM manage_jobs WHERE kind='update'").fetchone()[0]
         assert n == 1
         await settle(pilot, w, 2)
+
+
+async def test_health_view_lists_audit_trail(fake_lists) -> None:  # type: ignore[no-untyped-def]
+    env, _ = fake_lists()
+    w, _conn = worker(env)
+    w.snapshot()
+    app = BlocktopApp(env.cfg)
+    async with app.run_test(size=(180, 40)) as pilot:
+        await pilot.press("6", "m", "space")
+        await settle(pilot, w)
+        await pilot.press("escape", "4")
+        await pilot.pause()
+        text = str(app.query_one("#health-summary").render())
+        assert "List manager: update_dns.sh v3.2.0" in text
+        assert "toggle hagezi_pro off (tui)" in text
