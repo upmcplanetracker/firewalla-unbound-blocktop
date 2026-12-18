@@ -13,6 +13,8 @@ Hobby project, not for profit. No thanks needed.
 
 [firewalla-huge-blocklists](https://github.com/upmcplanetracker/firewalla-huge-blocklists) builds big Unbound blocklists on the Firewalla; blocktop shows what they block and **which list blocked it** (`6 Lists`, drill-down, `/api/summary`). blocktop only reads the list files, needs no setup for them, and works without that repo too. Details: [Blocklists](docs/BLOCKLISTS.md).
 
+Optional: add, edit, enable and update those lists from the `6 Lists` view (`LIST_MANAGE=on`, off by default). See [Managing lists](docs/BLOCKLISTS.md#managing-lists-from-blocktop-v200).
+
 Optional: which device each block came from (`CLIENTS=on`, read from Firewalla's dnsmasq ACL log). See [Clients](docs/CONFIG.md#clients).
 
 ## Prerequisites

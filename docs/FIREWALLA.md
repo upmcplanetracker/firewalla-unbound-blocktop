@@ -1,6 +1,6 @@
 # Firewalla side
 
-blocktop never installs anything on the Firewalla and never edits its configuration. You make one small change yourself; after that, everything runs from the blocktop host over SSH.
+blocktop never installs anything on the Firewalla and, by default, never edits its configuration. (Opt-in exception: `LIST_MANAGE=on` edits `blocklists.env` and runs your `update_dns.sh`; see the end of this page.) You make one small change yourself; after that, everything runs from the blocktop host over SSH.
 
 Verified on a Firewalla Gold Plus running Unbound 1.26.1 (December 2026).
 
@@ -64,6 +64,17 @@ Every command runs as `pi` over SSH and is built only from validated settings.
 If `log_reopen` fails, the rename is undone straight away, so Unbound never writes to an orphaned file. Rotation then stays off and the Health view says so. If blocktop is stopped or killed between the rename and `log_reopen`, the next pull renames the file back before it reads anything (blocktop marks the rotation before the rename), so the file Unbound is still writing to is never deleted. blocktop never sends SIGHUP to Unbound or restarts it: either one is a full reload, which clears the cache and re-reads about a million zones.
 
 Set `REMOTE_DELETE=false` for strictly read-only operation. You then own log growth on the Firewalla.
+
+## Managing lists (`LIST_MANAGE=on`)
+
+Only with `LIST_MANAGE=on`. `<S>` is `LIST_SCRIPT`, `<E>` is `LIST_ENV_FILE`, both validated paths and quoted.
+
+| When | Command |
+|---|---|
+| Every 5 min and after each job | `<S> --status --json --env <E>` and `<S> --list-env --env <E>` (read-only, no root) |
+| Edit | `cat -- <E>`; the new file is staged with `cat > <E>.new.<hex>` (contents on stdin), then `<S> --validate --env <E>.new.<hex>`, then one command: check `sha256sum < <E>`, `cp -p <E> <E>.bak.<epoch>`, `mv -f <E>.new.<hex> <E>`, delete backups beyond `LIST_ENV_BACKUPS` |
+| Check URL | `read -r u; exec <S> --check-url "$u"` with the URL on stdin (downloads at most 64 MB, installs nothing) |
+| Update | `sudo -n <S> [--dry-run] [--force] [--only a,b] --progress` (list names must match `[A-Za-z0-9_.-]+`) |
 
 ## Blocklists
 

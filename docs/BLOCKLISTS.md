@@ -80,7 +80,45 @@ Every block line names the local-zone that matched (`rlcdn.com.` for `id.rlcdn.c
 - **Health**: every list with zone count, `# Entries:` header, file and time, current/removed.
 - **`/api/summary`**: `windows[].lists` (`name`, `file`, `removed`, `blocked`, `share_pct`). **`e`** in the Lists view exports it.
 
+## Managing lists from blocktop (v2.0.0)
+
+Off by default. With `LIST_MANAGE=on` the Lists view can edit `blocklists.env` and run `update_dns.sh` on the Firewalla. blocktop is only a remote control: the script stays on the Firewalla and still owns the file format and every safety step (config test with a throwaway Unbound, atomic install, rollback). First-time setup (installing the script, the first `blocklists.env`, DoT) stays in [firewalla-huge-blocklists](https://github.com/upmcplanetracker/firewalla-huge-blocklists); it needs v3.2.0 or newer.
+
+**Check once:** `ssh pi@<firewalla> 'sudo -n true && /home/pi/update_dns.sh --version'`. Updates run as `sudo -n update_dns.sh`, so passwordless sudo must work for the SSH user. Everything else (status, URL check, list view) needs no root.
+
+**Keys** (Lists view, `6`): `m` manage mode, then
+
+| Key | |
+|---|---|
+| `space` | Enable / disable (comments the line in or out) |
+| `a` / `e` / `d` | Add (`^t` or the button checks the URL first) / edit URL or output / delete (asks) |
+| `J` / `K` | Move down / up. Order decides who is credited for a domain several lists share (`DEDUPE=true`) |
+| `c` | Download the highlighted URL on the Firewalla and say if it is a usable list (nothing is installed) |
+| `u` / `U` | Update all lists / only the highlighted one (the others use their cached copy) |
+| `D` / `F` | Dry run (installs nothing) / force |
+| `R` | Reload the file and status from the Firewalla |
+| `Esc` | Leave manage mode |
+
+`u` also works from the normal Lists view. Edits are written at once; they take effect at the next update, and the header says `edits saved but not applied` until a full update runs.
+
+**While an update runs** the run screen shows the script's phases (Lock, Recover, Download, Convert, Plan, Test, Install, Restart, Verify, Rollback) with time per phase, one row per list (state, domains, change against the last run), an overall bar with elapsed and typical time, and banners for the steps that touch live DNS (Unbound restarting, verifying, rolling back) and for silence longer than 20 s. `l` shows the raw output. `Esc` detaches: the run continues on the Firewalla and the header shows `⟳ list update`. When it ends, blocktop pulls again so the Lists view re-indexes the new files.
+
+**Safety.** `blocklists.env` is changed as a whole file: blocktop writes a candidate beside it, runs the script's `--validate` on it, and only then swaps it in, if the live file is still the one it started from. The old file is kept as `blocklists.env.bak.<epoch>` (newest `LIST_ENV_BACKUPS` kept). Names and URLs reach the Firewalla as file contents on stdin, never in a command line. URLs are shown without their query string (tokens) in the UI, Health and logs. Health lists the last edits and updates.
+
+**Web UI.** The web UI has no login, so the management keys are hidden there unless `LIST_MANAGE_WEB=on`. Turn that on only behind an authenticating proxy.
+
 ## Settings
+
+| Variable | Default | |
+|---|---|---|
+| `LIST_MANAGE` | `off` | Manage lists from the Lists view (needs `update_dns.sh` v3.2.0+ and `sudo -n`) |
+| `LIST_MANAGE_WEB` | `off` | Also allow it in the web UI |
+| `LIST_SCRIPT` | `/home/pi/update_dns.sh` | Path of the script on the Firewalla |
+| `LIST_ENV_FILE` | `/home/pi/.firewalla/config/blocklists.env` | The file it reads |
+| `LIST_UPDATE_TIMEOUT` | `1800` | Seconds before blocktop stops waiting for a run (the run itself is not killed) |
+| `LIST_ENV_BACKUPS` | `10` | Copies of `blocklists.env` kept |
+
+Attribution (reading the list files):
 
 | Variable | Default | |
 |---|---|---|
