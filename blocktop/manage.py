@@ -36,6 +36,19 @@ SUDO_HINT = (
 )
 
 
+def _retry(fn: Callable[[], object], tries: int = 5, pause: float = 1.0) -> None:
+    """Run a DB write, riding out a short "database is locked" (a long pull transaction)."""
+    for attempt in range(tries):
+        try:
+            fn()
+        except sqlite3.OperationalError:
+            if attempt == tries - 1:
+                raise
+            time.sleep(pause)
+        else:
+            return
+
+
 def _dump(value: object) -> str:
     return json.dumps(value, separators=(",", ":"), default=str)
 
@@ -165,8 +178,15 @@ class ManageWorker:
         except Exception as exc:  # a bug: fail the job, keep the worker alive
             log.exception("manage: job %s crashed", job.id)
             ok, result = False, {"error": f"internal: {type(exc).__name__}"}
-        store.job_finish(self.conn, job.id, int(self.clock()), ok, _dump(result))
+        _retry(lambda: store.job_finish(self.conn, job.id, int(self.clock()), ok, _dump(result)))
         log.info("manage: %s %s -> %s", job.kind, job.detail, "ok" if ok else "failed")
+
+    def _event(self, job_id: int, kind: str, data: str) -> None:
+        """Record a progress/log event; one that cannot be stored is dropped, not fatal."""
+        try:
+            _retry(lambda: store.job_event(self.conn, job_id, int(self.clock()), kind, data), 3)
+        except sqlite3.OperationalError:
+            log.warning("manage: dropped an event (database busy)")
 
     def _refresh(self, _job: store.Job, _p: dict[str, Any]) -> tuple[bool, dict[str, Any]]:
         ok = self.snapshot()
@@ -194,7 +214,7 @@ class ManageWorker:
         }
         if not res.ok:
             out["error"] = res.message
-        store.job_event(self.conn, job.id, int(self.clock()), "log", describe_edit(p))
+        self._event(job.id, "log", describe_edit(p))
         return res.ok, out
 
     def _update(self, job: store.Job, p: dict[str, Any]) -> tuple[bool, dict[str, Any]]:
@@ -205,13 +225,13 @@ class ManageWorker:
             nonlocal last
             if ev.get("phase") == "done":
                 last = ev
-            store.job_event(self.conn, job.id, int(self.clock()), "progress", _dump(ev))
+            self._event(job.id, "progress", _dump(ev))
 
         def on_log(line: str) -> None:
             nonlocal logged
             if logged < MAX_LOG_EVENTS:
                 logged += 1
-                store.job_event(self.conn, job.id, int(self.clock()), "log", line[:500])
+                self._event(job.id, "log", line[:500])
 
         rc, err = self.mgr.run_update(
             on_event,

@@ -222,6 +222,25 @@ class Remote:
         for pipe, is_err in ((proc.stdout, False), (proc.stderr, True)):
             threading.Thread(target=pump, args=(pipe, is_err), daemon=True).start()
         tail: list[str] = []
+        try:
+            self._pump(proc, lines, tail, timeout, on_line)
+        except BaseException:
+            proc.kill()
+            proc.wait()
+            raise
+        rc = proc.wait()
+        if rc == 255 and self.prefix and self.prefix[0] == "ssh":
+            raise RemoteError(_classify("\n".join(tail)), tail[-1] if tail else "ssh failed")
+        return rc, "\n".join(tail)
+
+    @staticmethod
+    def _pump(
+        proc: subprocess.Popen[str],
+        lines: queue.Queue[tuple[str, bool] | None],
+        tail: list[str],
+        timeout: float,
+        on_line: Callable[[str, bool], None],
+    ) -> None:
         deadline = time.monotonic() + timeout
         open_pipes = 2
         while open_pipes:
@@ -229,8 +248,6 @@ class Remote:
                 item = lines.get(timeout=0.5)
             except queue.Empty:
                 if time.monotonic() > deadline:
-                    proc.kill()
-                    proc.wait()
                     raise RemoteError("timeout", f"command exceeded {timeout:.0f}s") from None
                 continue
             if item is None:
@@ -241,10 +258,6 @@ class Remote:
                 tail.append(text)
                 del tail[:-20]
             on_line(text, is_err)
-        rc = proc.wait()
-        if rc == 255 and self.prefix and self.prefix[0] == "ssh":
-            raise RemoteError(_classify("\n".join(tail)), tail[-1] if tail else "ssh failed")
-        return rc, "\n".join(tail)
 
     def _path(self, name: str) -> str:
         if not self.is_ours(name):

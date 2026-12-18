@@ -16,6 +16,8 @@ from pathlib import Path
 from blocktop import alerts, retention, store
 from blocktop.attribute import NoopAttributor
 from blocktop.config import Config
+from blocktop.listmgr import ListManager
+from blocktop.manage import ManageWorker
 from blocktop.pull import DiskLowError, PullBusyError, Puller, reconcile_mirrors
 from blocktop.remote import Remote, RemoteError
 
@@ -299,9 +301,28 @@ class Daemon:
         store.meta_set(self.conn, next_pull=shown_next)
         self._heartbeat(int(self.clock()), shown_next)
 
+    def _start_manage(self) -> threading.Thread:
+        """Start the list-management worker (own thread and database connection: an update
+        run takes minutes and must not hold up pulls or the heartbeat)."""
+
+        def work() -> None:
+            conn = store.connect_rw(self.cfg.db_path)
+            try:
+                mgr = ListManager(self.cfg, self.puller.remote, self.clock)
+                ManageWorker(self.cfg, conn, mgr, self.stop, self.clock).run_forever()
+            finally:
+                conn.close()
+
+        thread = threading.Thread(target=work, name="manage", daemon=True)
+        thread.start()
+        return thread
+
     def run_forever(self) -> None:
         """Loop until ``stop`` is set. One failed iteration is logged, never fatal."""
         log.info("daemon started")
+        if self.cfg.list_manage:
+            self._start_manage()
+            log.info("list management on (%s)", self.cfg.list_script)
         watchdog = Watchdog(self.cfg, self.stop)
         watchdog.start()
         while not self.stop.is_set():

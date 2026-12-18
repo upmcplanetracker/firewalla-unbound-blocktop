@@ -176,3 +176,68 @@ def test_old_jobs_are_pruned(make_env) -> None:  # type: ignore[no-untyped-def]
     store.job_finish(conn, jid, 1_800_000_001, True, "{}")
     assert store.job_prune(conn, 1_800_000_000 + 31 * 86400) == 1
     assert store.job_events(conn, jid) == []
+
+
+def test_daemon_runs_queued_jobs_in_its_worker_thread(fake_lists) -> None:  # type: ignore[no-untyped-def]
+    import threading  # noqa: PLC0415
+    import time  # noqa: PLC0415
+
+    from blocktop.daemon import Daemon  # noqa: PLC0415
+
+    env, _ = fake_lists()
+    conn = env.conn()
+    d = Daemon(env.cfg, conn, env.puller(conn), clock=time.time, stop=threading.Event())
+    thread = d._start_manage()
+    try:
+        jid = store.job_enqueue(
+            conn, "update", "{}", "update all", source="tui", now=int(time.time())
+        )
+        deadline = time.time() + 10
+        while time.time() < deadline:
+            job = store.job_get(conn, jid)
+            if job and job.state in ("done", "failed"):
+                break
+            time.sleep(0.1)
+        assert job is not None and job.state == "done", job
+        assert any(e[2] == "progress" for e in store.job_events(conn, jid))
+    finally:
+        d.stop.set()
+        thread.join(5)
+
+
+def test_stream_times_out_and_kills(make_env) -> None:  # type: ignore[no-untyped-def]
+    import pytest  # noqa: PLC0415
+
+    from blocktop.remote import RemoteError  # noqa: PLC0415
+
+    env = make_env()
+    remote = Remote(env.cfg, local_prefix())
+    seen: list[str] = []
+    with pytest.raises(RemoteError, match="timeout"):
+        remote.stream("echo first; sleep 30", 1.0, lambda t, _e: seen.append(t))
+    assert seen == ["first"]
+
+
+def test_stream_callback_error_kills_the_process(make_env, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    import pytest  # noqa: PLC0415
+
+    env = make_env()
+    remote = Remote(env.cfg, local_prefix())
+    marker = tmp_path / "survived"
+
+    def boom(_t: str, _e: bool) -> None:
+        raise ValueError("db gone")
+
+    with pytest.raises(ValueError, match="db gone"):
+        remote.stream(f"echo x; sleep 2; touch {marker}", 10.0, boom)
+    import time  # noqa: PLC0415
+
+    time.sleep(2.5)
+    assert not marker.exists()
+
+
+def test_stream_returns_exit_code_and_stderr_tail(make_env) -> None:  # type: ignore[no-untyped-def]
+    env = make_env()
+    remote = Remote(env.cfg, local_prefix())
+    rc, err = remote.stream("echo out; echo oops >&2; exit 2", 10.0, lambda *_: None)
+    assert (rc, err) == (2, "oops")
