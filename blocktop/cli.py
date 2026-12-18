@@ -138,6 +138,15 @@ def _ui() -> int:
     return 0
 
 
+def _ui_web() -> int:
+    """The TUI as served by ``blocktop web``: same app, flagged as the web surface."""
+    cfg = _load(require_ssh=False)
+    from blocktop.ui.app import run  # noqa: PLC0415
+
+    run(cfg, surface="web")
+    return 0
+
+
 def _daemon() -> int:
     cfg = _load(require_ssh=True)
     _logging(cfg.log_level, cfg.tz)
@@ -181,7 +190,7 @@ def _web() -> int:
             return response
 
     server = _Serve(
-        f"{sys.executable} -m blocktop ui",
+        f"{sys.executable} -m blocktop ui-web",
         host=hosts[0],
         port=cfg.web_port,
         title="blocktop",
@@ -231,6 +240,7 @@ def _forget_clients() -> int:
 _COMMANDS = {
     "ui": _ui,
     "tui": _ui,
+    "ui-web": _ui_web,
     "daemon": _daemon,
     "supervise": _supervise,
     "web": _web,

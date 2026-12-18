@@ -112,17 +112,16 @@ Done: v1 (§12/§14), v1.1 (§15), v1.2 (§16). Current: plan.md §18. Branch: `
 - [x] `esc Back` while maximized; `^k` keys panel; `^f` maximize; palette without Screenshot/Quit
 - [ ] PR → `main`
 
-## §36 manage blocklists from the Lists view (v1.4)
-- [x] plan (§36)
-- [ ] firewalla-huge-blocklists v3.2.0: `--status --json`, `--list-env`, `--validate`, `--check-url`, `--only`, tests, docs (P0, other repo)
-- [ ] P1: `listmgr.status()` → Lists view + Health (read-only, no `LIST_MANAGE`)
-- [ ] P2: config (`LIST_MANAGE`, `LIST_MANAGE_WEB`, `LIST_SCRIPT`, `LIST_ENV_FILE`, `LIST_UPDATE_TIMEOUT`, `LIST_ENV_BACKUPS`), `Remote._run` stdin, `envfile.py`, `apply_env` (sha check, validate, backup, prune), `manage_events` table
-- [ ] P2: manage mode (`m`): toggle / add + Check URL / edit / delete / move; web gate
-- [ ] script: `--progress` (`##PROGRESS` JSON lines, phases lock..done) in v3.2.0
-- [ ] P3: run screen (§36.10): phase stepper, per-list rows with deltas, bar + elapsed, stall banners, impact banners, raw log `l`, detach/reattach, result banner, post-run pull, pending indicator
-- [ ] Apply-now prompt after Save; Check URL spinner/cancel
-- [ ] fixtures from real v3.2.0 output, fake script, tests, ruff/mypy, boundary test
-- [ ] docs: README line, BLOCKLISTS, CONFIG, FIREWALLA, SECURITY, ARCHITECTURE, `.env.example`, help
-- [ ] verify on the box (§36.8)
-- [ ] P4 (v1.5): schedule modal, apply-allow from drill-down, dry-run diff view
+## §36 manage blocklists from the Lists view (v2.0.0)
+- [x] plan (§36), PR #45
+- [x] firewalla-huge-blocklists v3.2.0 machine interface (P0, other repo, PR #29)
+- [x] P1: status snapshot → Lists view status line + Health (needs `LIST_MANAGE=on`)
+- [x] P2: config, `Remote.run_rc`/`stream`, `envfile.py`, `apply_env`, job queue + worker thread, schema v7
+- [x] P2: manage mode (`m`): toggle / add + Check URL / edit / delete / move; web gate
+- [x] P3: run screen (stepper, per-list rows with deltas, bar, stall + impact banners, raw log, detach, result, post-run pull, pending line)
+- [x] fixtures from real v3.2.0 output, fake script, tests, ruff/mypy
+- [x] docs: README line, BLOCKLISTS, CONFIG, FIREWALLA, SECURITY, ARCHITECTURE, `.env.example`, help
+- [ ] verify on the box (§36.8): `sudo -n` works, one real update from the UI
+- [ ] sync markdown with firewalla-huge-blocklists (its `docs/CONFIGURATION.md` "Machine-readable interface")
+- [ ] P4 (later): schedule modal, apply-allow from drill-down, dry-run diff view
 - [ ] PR → `main`

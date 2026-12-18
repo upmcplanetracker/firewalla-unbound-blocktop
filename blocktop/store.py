@@ -22,7 +22,7 @@ from blocktop.attribute import Attributor
 from blocktop.parse import Event
 from blocktop.sites import site_of
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 LIVE_KEEP_SECONDS = 24 * 3600
 ACL_KEEP_SECONDS = 3 * 3600  # raw dnsmasq ACL rows: only needed until the blocks are joined
 ACL_MAX_KEEP_SECONDS = 2 * 86400  # … but never longer, even if Unbound pulls keep failing
@@ -168,6 +168,28 @@ CREATE TABLE IF NOT EXISTS clients(
 ) WITHOUT ROWID;
 -- v2 notifications hook: unused in v1
 CREATE TABLE IF NOT EXISTS alerts_sent(key TEXT PRIMARY KEY, last_sent_utc INTEGER NOT NULL);
+-- Blocklist management (v2): the UI queues a job, the daemon runs it over SSH and records
+-- progress, so the UI stays database-only and a run survives the UI closing.
+CREATE TABLE IF NOT EXISTS manage_jobs(
+    id        INTEGER PRIMARY KEY,
+    kind      TEXT    NOT NULL,         -- refresh | check_url | edit | update
+    params    TEXT    NOT NULL DEFAULT '{}',    -- wiped once the job ends (may hold a URL)
+    detail    TEXT    NOT NULL DEFAULT '',      -- masked one-line summary: the audit trail
+    source    TEXT    NOT NULL DEFAULT 'tui',   -- tui | web
+    state     TEXT    NOT NULL DEFAULT 'queued',  -- queued | running | done | failed
+    requested INTEGER NOT NULL,
+    started   INTEGER,
+    finished  INTEGER,
+    result    TEXT    NOT NULL DEFAULT '{}'
+);
+CREATE TABLE IF NOT EXISTS manage_events(
+    id   INTEGER PRIMARY KEY,
+    job  INTEGER NOT NULL,
+    ts   INTEGER NOT NULL,
+    kind TEXT    NOT NULL,              -- progress | log
+    data TEXT    NOT NULL
+);
+CREATE INDEX IF NOT EXISTS manage_events_job ON manage_events(job, id);
 """
 
 
@@ -219,6 +241,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
     v4 adds ``acl_events`` and ``clients`` (created by the schema script, nothing to backfill).
     v5 adds the Firewalla name columns to ``clients`` (filled by the next ACL poll).
     v6 drops placeholder MACs (``ff:ff:…``) from ``clients``: they were never one device.
+    v7 adds ``manage_jobs`` and ``manage_events`` (created by the schema script).
     """
     row = conn.execute("SELECT v FROM meta WHERE k='schema_version'").fetchone()
     version = int(row[0]) if row else 0
@@ -631,6 +654,7 @@ def prune(conn: sqlite3.Connection, cutoff: int, now: int) -> dict[str, int]:
             deleted[name] = conn.execute(sql, (arg,)).rowcount
         if deleted["lists"]:
             rebuild_zone_owner(conn)
+        deleted["manage_jobs"] = job_prune(conn, now)
     return deleted
 
 
@@ -1239,3 +1263,149 @@ def client_names(conn: sqlite3.Connection) -> dict[str, ClientNames]:
             " WHERE fw_name != '' OR lan_name != '' OR dhcp_name != ''"
         )
     }
+
+
+# ------------------------------------------------------------ list management
+# The UI queues jobs and reads progress; the daemon's worker thread runs them over SSH.
+
+JOB_KINDS = frozenset({"refresh", "check_url", "edit", "update"})
+JOB_KEEP_SECONDS = 30 * DAY  # audit trail: the last month of who changed what
+
+
+@dataclass(frozen=True, slots=True)
+class Job:
+    """One row of ``manage_jobs``."""
+
+    id: int
+    kind: str
+    params: str
+    detail: str
+    source: str
+    state: str  # queued | running | done | failed
+    requested: int
+    started: int | None
+    finished: int | None
+    result: str
+
+
+_JOB_COLS = "id, kind, params, detail, source, state, requested, started, finished, result"
+
+
+def job_enqueue(
+    conn: sqlite3.Connection,
+    kind: str,
+    params: str,
+    detail: str,
+    *,
+    source: str,
+    now: int,
+) -> int | None:
+    """Queue a job; returns its id. ``update`` jobs coalesce: ``None`` while one is already
+    queued or running (a second run would only wait on the script's lock)."""
+    if kind not in JOB_KINDS:
+        raise ValueError(f"unknown job kind: {kind}")
+    with transaction(conn):
+        if kind == "update":
+            busy = conn.execute(
+                "SELECT 1 FROM manage_jobs WHERE kind='update' AND state IN ('queued','running')"
+            ).fetchone()
+            if busy:
+                return None
+        cur = conn.execute(
+            "INSERT INTO manage_jobs(kind, params, detail, source, requested)"
+            " VALUES(?, ?, ?, ?, ?)",
+            (kind, params, detail, source, now),
+        )
+    return cur.lastrowid
+
+
+def job_claim(conn: sqlite3.Connection, now: int) -> Job | None:
+    """Take the oldest queued job and mark it running."""
+    with transaction(conn):
+        row = conn.execute(
+            f"SELECT {_JOB_COLS} FROM manage_jobs WHERE state='queued' ORDER BY id LIMIT 1"  # noqa: S608
+        ).fetchone()
+        if row is None:
+            return None
+        conn.execute("UPDATE manage_jobs SET state='running', started=? WHERE id=?", (now, row[0]))
+    return Job(
+        id=row[0], kind=row[1], params=row[2], detail=row[3], source=row[4],
+        state="running", requested=row[6], started=now, finished=row[8], result=row[9],
+    )  # fmt: skip
+
+
+def job_finish(conn: sqlite3.Connection, job_id: int, now: int, ok: bool, result: str) -> None:
+    """Close a job. The parameters are wiped: only the masked ``detail`` is kept."""
+    conn.execute(
+        "UPDATE manage_jobs SET state=?, finished=?, result=?, params='{}' WHERE id=?",
+        ("done" if ok else "failed", now, result, job_id),
+    )
+
+
+def job_recover(conn: sqlite3.Connection, now: int) -> int:
+    """After a restart: a job left ``running`` was cut off. Mark it failed."""
+    return conn.execute(
+        "UPDATE manage_jobs SET state='failed', finished=?, params='{}',"
+        " result='{\"error\": \"interrupted by a restart\"}' WHERE state='running'",
+        (now,),
+    ).rowcount
+
+
+def job_get(conn: sqlite3.Connection, job_id: int) -> Job | None:
+    """One job by id."""
+    row = conn.execute(
+        f"SELECT {_JOB_COLS} FROM manage_jobs WHERE id=?",  # noqa: S608
+        (job_id,),
+    ).fetchone()
+    return Job(*row) if row else None
+
+
+def job_active(conn: sqlite3.Connection, kind: str | None = None) -> Job | None:
+    """The newest queued or running job (of ``kind``), if any."""
+    sql = f"SELECT {_JOB_COLS} FROM manage_jobs WHERE state IN ('queued','running')"  # noqa: S608
+    args: tuple[str, ...] = ()
+    if kind:
+        sql, args = sql + " AND kind=?", (kind,)
+    row = conn.execute(sql + " ORDER BY id DESC LIMIT 1", args).fetchone()
+    return Job(*row) if row else None
+
+
+def job_latest(conn: sqlite3.Connection, kind: str | None = None, limit: int = 1) -> list[Job]:
+    """Newest jobs first."""
+    sql = f"SELECT {_JOB_COLS} FROM manage_jobs"  # noqa: S608
+    args: tuple[object, ...] = ()
+    if kind:
+        sql, args = sql + " WHERE kind=?", (kind,)
+    rows = conn.execute(sql + " ORDER BY id DESC LIMIT ?", (*args, limit)).fetchall()
+    return [Job(*r) for r in rows]
+
+
+def job_event(conn: sqlite3.Connection, job_id: int, ts: int, kind: str, data: str) -> None:
+    """Append a progress or log event."""
+    conn.execute(
+        "INSERT INTO manage_events(job, ts, kind, data) VALUES(?, ?, ?, ?)",
+        (job_id, ts, kind, data),
+    )
+
+
+def job_events(
+    conn: sqlite3.Connection, job_id: int, after: int = 0, limit: int = 500
+) -> list[tuple[int, int, str, str]]:
+    """``(id, ts, kind, data)`` of a job's events after event id ``after``."""
+    return [
+        (int(a), int(b), str(c), str(d))
+        for a, b, c, d in conn.execute(
+            "SELECT id, ts, kind, data FROM manage_events WHERE job=? AND id>? ORDER BY id LIMIT ?",
+            (job_id, after, limit),
+        )
+    ]
+
+
+def job_prune(conn: sqlite3.Connection, now: int) -> int:
+    """Drop finished jobs (and their events) older than :data:`JOB_KEEP_SECONDS`."""
+    cutoff = now - JOB_KEEP_SECONDS
+    ids = "SELECT id FROM manage_jobs WHERE state IN ('done','failed') AND requested < ?"
+    conn.execute(f"DELETE FROM manage_events WHERE job IN ({ids})", (cutoff,))  # noqa: S608
+    return conn.execute(
+        "DELETE FROM manage_jobs WHERE state IN ('done','failed') AND requested < ?", (cutoff,)
+    ).rowcount

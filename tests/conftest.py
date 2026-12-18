@@ -251,3 +251,87 @@ def make_env(tmp_path: Path) -> Callable[..., Env]:
         return Env(cfg=cfg, fw_dir=fw_dir, unbound_dir=unbound_dir, clock=Clock())
 
     return factory
+
+
+FAKE_SCRIPT = r"""#!/bin/bash
+# update_dns.sh stand-in: answers the v3.2.0 machine interface from recorded real output.
+D="__FIX__"
+echo "$*" >> "__ARGS__"
+case "$1" in
+  --status) cat "$D/status.json" ;;
+  --list-env) python3 - "$3" <<'PYEOF2'
+import json, re, sys
+out, desc = [], []
+for n, raw in enumerate(open(sys.argv[1]).read().split("\n"), 1):
+    if raw == "" and n == len(open(sys.argv[1]).read().split("\n")):
+        break
+    body = raw.strip()
+    if not body:
+        out.append({"line": n, "kind": "blank"}); desc = []; continue
+    off = body.startswith("#")
+    core = body.lstrip("#").strip() if off else body
+    m = re.fullmatch(r"([A-Za-z0-9_.-]+)\|(https?://\S+)\|(\S+\.conf)", core)
+    if m:
+        out.append({"line": n, "kind": "disabled" if off else "list", "name": m[1],
+                    "url": m[2], "output": m[3], "description": " ".join(desc)}); desc = []
+    elif off:
+        out.append({"line": n, "kind": "comment"}); desc.append(core)
+    else:
+        out.append({"line": n, "kind": "error", "error": "Skipping malformed line: " + core})
+print(json.dumps({"schema": 1, "ok": True, "file": sys.argv[1], "lines": out}))
+PYEOF2
+    ;;
+  --validate)
+    if grep -q '^bad' "$3"; then cat "$D/validate-bad.json"; exit 2; fi
+    cat "$D/validate-ok.json" ;;
+  --check-url)
+    case "$2" in *html*) cat "$D/check-html.json"; exit 2 ;; esac
+    cat "$D/check-ok.json" ;;
+  *)
+    p() { echo "##PROGRESS $1"; }
+    p '{"phase":"lock","state":"done"}'
+    p '{"phase":"fetch","list":"hagezi_pro","i":1,"n":1,"state":"start"}'
+    echo "downloading hagezi_pro"
+    p '{"phase":"fetch","list":"hagezi_pro","i":1,"n":1,"state":"ok","domains":300,"prev":250}'
+    p '{"phase":"done","exit":'"${FAKE_RC:-0}"',"outcome":"updated","changed":1}'
+    exit "${FAKE_RC:-0}" ;;
+esac
+"""
+
+
+@dataclass
+class FakeLists:
+    """A fake update_dns.sh + blocklists.env on the 'Firewalla' (a temp dir)."""
+
+    script: Path
+    env_file: Path
+    args_log: Path
+
+    def calls(self) -> list[str]:
+        return self.args_log.read_text().splitlines() if self.args_log.exists() else []
+
+
+@pytest.fixture
+def fake_lists(make_env, tmp_path, monkeypatch):  # type: ignore[no-untyped-def]
+    """``fake_lists(**config_overrides)`` → ``(Env, FakeLists)`` with the list script wired in."""
+
+    def factory(**overrides: str) -> tuple[Env, FakeLists]:
+        fw = tmp_path / "fw"
+        script, env_file, args = fw / "update_dns.sh", fw / "blocklists.env", fw / "args.log"
+        env = make_env(
+            LIST_MANAGE="on", LIST_SCRIPT=str(script), LIST_ENV_FILE=str(env_file), **overrides
+        )
+        fix = FIXTURES / "script-3.2.0"
+        script.write_text(FAKE_SCRIPT.replace("__FIX__", str(fix)).replace("__ARGS__", str(args)))
+        script.chmod(0o755)
+        clean = [ln for ln in (fix / "blocklists.env").read_text().splitlines() if "bad" not in ln]
+        env_file.write_text("\n".join(clean) + "\n")
+        shim = tmp_path / "bin"
+        shim.mkdir(exist_ok=True)
+        sudo = shim / "sudo"
+        sudo.write_text('#!/bin/bash\n[ "$1" = -n ] && shift\nexec "$@"\n')
+        sudo.chmod(0o755)
+        monkeypatch.setenv("PATH", f"{shim}:{os.environ['PATH']}")
+        return env, FakeLists(script, env_file, args)
+
+    return factory

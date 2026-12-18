@@ -1,0 +1,1 @@
+{"schema":1,"ok":true,"url":"http://127.0.0.1:18082/srv.txt","bytes":7690,"html":false,"lines_kept":300,"lines_rejected":0,"domains":300,"formats":{"hosts":300},"sample":["ad0.example.com","ad1.example.com","ad10.example.com","ad100.example.com","ad101.example.com"],"reason":""}

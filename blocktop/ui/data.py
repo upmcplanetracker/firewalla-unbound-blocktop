@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 
 from rich.text import Text
 
-from blocktop import store
+from blocktop import listmgr, store
 from blocktop.config import Config
 from blocktop.windows import Window, human_span, windows
 
@@ -151,6 +151,16 @@ def collapse(
         else:
             out.append((ts, domain, zone, qtype, 1, client))
     return out
+
+
+@dataclass(frozen=True, slots=True)
+class ManageSnapshot:
+    """What the worker last saw on the Firewalla (``at`` is when, epoch seconds)."""
+
+    at: int | None
+    status: listmgr.ListsStatus | None
+    lines: list[listmgr.EnvLine]
+    error: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -405,6 +415,78 @@ class Reader:
         """Recent pull history."""
         conn = self.conn()
         return store.recent_pulls(conn) if conn else []
+
+    # ------------------------------------------------------ list management
+
+    def meta(self, key: str) -> str | None:
+        """One ``meta`` value."""
+        conn = self.conn()
+        return store.meta_get(conn, key) if conn else None
+
+    def manage_snapshot(self) -> ManageSnapshot:
+        """The worker's last status/env snapshot (``meta``), or an error/empty one."""
+        conn = self.conn()
+        meta = store.meta_all(conn) if conn else {}
+        status, lines, at = None, [], None
+        try:
+            if "lm_status" in meta:
+                raw = json.loads(meta["lm_status"])
+                at, status = raw.get("at"), listmgr.status_from_dict(raw)
+            lines = [listmgr.EnvLine(**r) for r in json.loads(meta.get("lm_env", "[]"))]
+        except (ValueError, TypeError):
+            status, lines = None, []
+        return ManageSnapshot(at, status, lines, meta.get("lm_error"))
+
+    def queue_job(
+        self, kind: str, params: dict[str, object], detail: str, source: str = "tui"
+    ) -> int | None:
+        """Queue a list-management job for the daemon. ``None`` if an update is already
+        queued or running, or the database does not exist yet."""
+        if not self.cfg.db_path.exists():
+            return None
+        conn = sqlite3.connect(self.cfg.db_path, isolation_level=None, timeout=5.0)
+        try:
+            conn.execute("PRAGMA busy_timeout=5000")
+            return store.job_enqueue(
+                conn, kind, json.dumps(params), detail, source=source, now=self.now()
+            )
+        finally:
+            conn.close()
+
+    def job(self, job_id: int) -> store.Job | None:
+        """One job (state, result)."""
+        conn = self.conn()
+        return store.job_get(conn, job_id) if conn else None
+
+    def active_job(self, kind: str | None = None) -> store.Job | None:
+        """The newest queued or running job, optionally of one kind."""
+        conn = self.conn()
+        return store.job_active(conn, kind) if conn else None
+
+    def recent_jobs(self, kind: str | None = None, limit: int = 5) -> list[store.Job]:
+        """Newest jobs first."""
+        conn = self.conn()
+        return store.job_latest(conn, kind, limit) if conn else []
+
+    def job_phase(self, job_id: int) -> str:
+        """The phase a running job reported last (``""`` if none yet)."""
+        conn = self.conn()
+        if conn is None:
+            return ""
+        row = conn.execute(
+            "SELECT data FROM manage_events WHERE job=? AND kind='progress'"
+            " ORDER BY id DESC LIMIT 1",
+            (job_id,),
+        ).fetchone()
+        try:
+            return str(json.loads(row[0]).get("phase", "")) if row else ""
+        except ValueError:
+            return ""
+
+    def job_events(self, job_id: int, after: int = 0) -> list[tuple[int, int, str, str]]:
+        """Events of a job after event id ``after``."""
+        conn = self.conn()
+        return store.job_events(conn, job_id, after) if conn else []
 
     def request_pull(self, kind: str) -> bool:
         """Queue an on-demand pull. Uses its own short-lived writable connection."""

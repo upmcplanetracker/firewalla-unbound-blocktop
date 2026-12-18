@@ -1,0 +1,1 @@
+{"schema":1,"ok":false,"url":"http://127.0.0.1:18082/page.html","bytes":15,"html":true,"lines_kept":0,"lines_rejected":0,"domains":0,"formats":{},"sample":[],"reason":"got an HTML page instead of a list"}

@@ -13,12 +13,16 @@ The ``prefix`` argv is ``ssh … user@host`` in production; tests substitute
 from __future__ import annotations
 
 import ipaddress
+import queue
 import re
 import shlex
 import subprocess
+import threading
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import BinaryIO
+from typing import IO, BinaryIO
 
 from blocktop.allow import MAX_ALLOW_BYTES
 from blocktop.config import Config
@@ -161,6 +165,99 @@ class Remote:
         if proc.returncode != 0:
             raise RemoteError("command", f"exit {proc.returncode}: {stderr[-300:]}")
         return proc.stdout if out is None else b""
+
+    def run_rc(
+        self, cmd: str, data: bytes | None = None, timeout: float | None = None
+    ) -> tuple[int, bytes, str]:
+        """Run ``cmd`` and return ``(exit code, stdout, stderr)`` without treating a non-zero
+        exit as an error (the list script uses 2 for "finished, but not clean"). ``data`` goes
+        to stdin, so user text never has to be put into the command string. Connection
+        failures and timeouts still raise :class:`RemoteError`."""
+        argv = [*self.prefix, cmd]
+        try:
+            proc = subprocess.run(
+                argv,
+                input=data if data is not None else b"",
+                capture_output=True,
+                timeout=timeout or self.timeout,
+                check=False,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise RemoteError("timeout", f"command exceeded {exc.timeout:.0f}s") from exc
+        except OSError as exc:
+            raise RemoteError("exec", exc.strerror or str(exc)) from exc
+        stderr = proc.stderr.decode("utf-8", "replace").strip()
+        if proc.returncode == 255 and self.prefix and self.prefix[0] == "ssh":
+            last = stderr.splitlines()[-1] if stderr else "ssh failed"
+            raise RemoteError(_classify(stderr), last)
+        return proc.returncode, proc.stdout, stderr
+
+    def stream(
+        self, cmd: str, timeout: float, on_line: Callable[[str, bool], None]
+    ) -> tuple[int, str]:
+        """Run ``cmd`` and call ``on_line(line, is_stderr)`` for every output line as it
+        arrives, on the calling thread (so it may use thread-bound objects such as a SQLite
+        connection). Returns ``(exit code, stderr tail)``; the process is killed after
+        ``timeout`` seconds."""
+        argv = [*self.prefix, cmd]
+        try:
+            proc = subprocess.Popen(
+                argv,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                errors="replace",
+                bufsize=1,
+            )
+        except OSError as exc:
+            raise RemoteError("exec", exc.strerror or str(exc)) from exc
+        lines: queue.Queue[tuple[str, bool] | None] = queue.Queue()
+
+        def pump(pipe: IO[str], is_err: bool) -> None:
+            for raw in pipe:
+                lines.put((raw.rstrip("\n"), is_err))
+            lines.put(None)  # this pipe is done
+
+        for pipe, is_err in ((proc.stdout, False), (proc.stderr, True)):
+            threading.Thread(target=pump, args=(pipe, is_err), daemon=True).start()
+        tail: list[str] = []
+        try:
+            self._pump(proc, lines, tail, timeout, on_line)
+        except BaseException:
+            proc.kill()
+            proc.wait()
+            raise
+        rc = proc.wait()
+        if rc == 255 and self.prefix and self.prefix[0] == "ssh":
+            raise RemoteError(_classify("\n".join(tail)), tail[-1] if tail else "ssh failed")
+        return rc, "\n".join(tail)
+
+    @staticmethod
+    def _pump(
+        proc: subprocess.Popen[str],
+        lines: queue.Queue[tuple[str, bool] | None],
+        tail: list[str],
+        timeout: float,
+        on_line: Callable[[str, bool], None],
+    ) -> None:
+        deadline = time.monotonic() + timeout
+        open_pipes = 2
+        while open_pipes:
+            try:
+                item = lines.get(timeout=0.5)
+            except queue.Empty:
+                if time.monotonic() > deadline:
+                    raise RemoteError("timeout", f"command exceeded {timeout:.0f}s") from None
+                continue
+            if item is None:
+                open_pipes -= 1
+                continue
+            text, is_err = item
+            if is_err:
+                tail.append(text)
+                del tail[:-20]
+            on_line(text, is_err)
 
     def _path(self, name: str) -> str:
         if not self.is_ours(name):
