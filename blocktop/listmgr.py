@@ -185,6 +185,13 @@ def parse_status(raw: bytes | str) -> ListsStatus:
     )
 
 
+def status_from_dict(d: dict[str, Any]) -> ListsStatus:
+    """Rebuild a :class:`ListsStatus` from ``dataclasses.asdict`` output (the stored snapshot)."""
+    rows = tuple(ListRow(**r) for r in d.get("lists", []))
+    fields = {k: v for k, v in d.items() if k not in ("lists", "at")}
+    return ListsStatus(**fields, lists=rows)
+
+
 def parse_list_env(raw: bytes | str) -> list[EnvLine]:
     """Parse ``--list-env``."""
     d = _load(raw, "list-env")

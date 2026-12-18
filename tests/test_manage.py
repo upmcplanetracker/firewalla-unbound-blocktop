@@ -241,3 +241,20 @@ def test_stream_returns_exit_code_and_stderr_tail(make_env) -> None:  # type: ig
     remote = Remote(env.cfg, local_prefix())
     rc, err = remote.stream("echo out; echo oops >&2; exit 2", 10.0, lambda *_: None)
     assert (rc, err) == (2, "oops")
+
+
+def test_dirty_flag_follows_edits_and_full_updates(fake_lists) -> None:  # type: ignore[no-untyped-def]
+    env, _ = fake_lists()
+    w, conn = worker(env)
+    enqueue(conn, "edit", {"op": "toggle", "name": "oisd_big", "enabled": False})
+    w.step()
+    assert store.meta_get(conn, "lm_dirty")
+    enqueue(conn, "update", {"only": ["hagezi_pro"]})
+    w.step()
+    assert store.meta_get(conn, "lm_dirty")  # a partial run does not apply every edit
+    enqueue(conn, "update", {"dry_run": True})
+    w.step()
+    assert store.meta_get(conn, "lm_dirty")
+    enqueue(conn, "update", {})
+    w.step()
+    assert store.meta_get(conn, "lm_dirty") is None

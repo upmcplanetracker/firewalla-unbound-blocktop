@@ -206,6 +206,8 @@ class ManageWorker:
             return True, {"changed": False, "message": "nothing to change"}
         res = self.mgr.apply_env(envfile.sha(text), new)
         self.snapshot()
+        if res.ok:
+            store.meta_set(self.conn, lm_dirty=int(self.clock()))  # edited, not yet applied
         out: dict[str, Any] = {
             "changed": res.ok,
             "message": res.message,
@@ -245,6 +247,8 @@ class ManageWorker:
         self.snapshot()
         if rc not in (0, 2) and "password is required" in err:
             raise ListMgrError(SUDO_HINT)
+        if rc == 0 and not p.get("dry_run") and not p.get("only"):
+            store.meta_set(self.conn, lm_dirty=None)  # a full run applied every edit
         result = {
             "exit": rc,
             "outcome": last.get("outcome", "failed" if rc else "ok"),
