@@ -333,7 +333,7 @@ async def test_footer_is_not_rebuilt_while_an_update_runs(fake_lists, monkeypatc
 async def test_s_after_add_updates_the_highlighted_new_list(fake_lists) -> None:  # type: ignore[no-untyped-def]
     """Add a list, highlight it, press s: --only must name that list (not the first row)."""
     env, fake = fake_lists()
-    w, conn = worker(env)
+    w, _conn = worker(env)
     w.snapshot()
     app = BlocktopApp(env.cfg)
     async with app.run_test(size=(180, 40)) as pilot:
