@@ -144,3 +144,20 @@ def test_preview_summarises_a_dry_run() -> None:
     assert (p.grew, p.shrank, p.same, p.failed, p.net) == (1, 1, 1, 1, 190)
     assert (p.installs, p.removes) == (1, 1)
     assert p.big == (("a", 1000, 1200),)
+
+
+def test_newer_script_shapes_do_not_break_the_run() -> None:
+    """Extra fields, unknown phases/states and odd values from a newer script are tolerated."""
+    m = RunModel()
+    feed(
+        m,
+        (1, {"phase": "lock", "state": "start", "new_field": {"a": 1}}),
+        (1, {"phase": "lock", "state": "someday"}),
+        (2, {"phase": "fetch", "state": "start", "n": None}),
+        (2, {"phase": "fetch", "list": "a", "i": "one", "n": "x", "state": "ok", "domains": None}),
+        (3, {"phase": "plan", "state": "done", "changes": "?", "removes": None}),
+        (4, {"phase": "telemetry", "state": "item", "x": 1}),
+        (5, {"phase": "done", "exit": None, "outcome": "updated", "changed": "n/a", "extra": 1}),
+    )
+    assert m.finished and m.exit == 0 and m.outcome == "updated" and m.changes == 0
+    assert m.lists["a"].state == "ok"

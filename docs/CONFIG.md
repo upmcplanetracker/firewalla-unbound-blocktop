@@ -87,7 +87,7 @@ Which list blocked each domain. Built for [firewalla-huge-blocklists](https://gi
 | `LIST_PATTERN` | `*.conf` | `find -name` pattern. Dot files are always skipped; files without block zones are ignored |
 | `LIST_MAX_MB` | `256` | Larger files are skipped and reported |
 | `LISTS_UNLISTED_MIN_PCT` | `1` | The `(unlisted)` row shows in the Lists view only when it is at least this % of a window's blocks (0 = whenever it has any) |
-| `LIST_MANAGE` | `off` | Add, edit, enable, reorder and update lists from the Lists view through `update_dns.sh` on the Firewalla (v3.2.0+, `sudo -n`). The daemon then also checks the script's status every 5 min. See [Managing lists](BLOCKLISTS.md#managing-lists-from-blocktop-v200) |
+| `LIST_MANAGE` | `off` | Add, edit, enable, reorder and update lists from the Lists view through `update_dns.sh` on the Firewalla (`update_dns.sh` v3.2.0 or newer, `sudo -n`). The daemon then also checks the script's status every 5 min. See [Managing lists](BLOCKLISTS.md#managing-lists-from-blocktop-v200) |
 | `LIST_MANAGE_WEB` | `off` | Also allow management in the web UI (no login: use an authenticating proxy) |
 | `LIST_SCRIPT` | `/home/pi/update_dns.sh` | Where the script is on the Firewalla |
 | `LIST_ENV_FILE` | `/home/pi/.firewalla/config/blocklists.env` | The list definitions file |
