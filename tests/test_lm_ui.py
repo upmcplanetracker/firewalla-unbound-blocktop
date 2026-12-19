@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import dataclasses
 
+from textual.widgets import Input
+
 from blocktop import listmgr, manage, store
 from blocktop.remote import Remote, local_prefix
 from blocktop.ui.app import BlocktopApp
-from blocktop.ui.lm import RunScreen
+from blocktop.ui.lm import RunScreen, ScheduleScreen
 
 
 def worker(env):  # type: ignore[no-untyped-def]
@@ -233,3 +235,74 @@ async def test_s_works_from_the_plain_lists_view(fake_lists) -> None:  # type: i
             await pilot.pause()
             row = conn.execute("SELECT detail FROM manage_jobs WHERE kind='update'").fetchone()
             assert row is None or row[0] != "update all lists"
+
+
+async def test_t_opens_the_schedule_dialog_and_queues_the_change(fake_lists) -> None:  # type: ignore[no-untyped-def]
+    env, fake = fake_lists()
+    w, conn = worker(env)
+    w.snapshot()
+    app = BlocktopApp(env.cfg)
+    async with app.run_test(size=(180, 40)) as pilot:
+        await pilot.press("6", "T")
+        await pilot.pause()
+        assert isinstance(app.screen, ScheduleScreen)
+        await pilot.press("ctrl+s")
+        await settle(pilot, w)
+        assert not isinstance(app.screen, ScheduleScreen)
+        assert any(c.startswith("--install-cron") for c in fake.calls())
+        row = conn.execute("SELECT detail FROM manage_jobs WHERE kind='schedule'").fetchone()
+        assert row[0].startswith("schedule ")
+
+
+async def test_schedule_dialog_rejects_a_bad_expression(fake_lists) -> None:  # type: ignore[no-untyped-def]
+    env, _ = fake_lists()
+    w, conn = worker(env)
+    w.snapshot()
+    app = BlocktopApp(env.cfg)
+    async with app.run_test(size=(180, 40)) as pilot:
+        await pilot.press("6", "T")
+        await pilot.pause()
+        app.screen.query_one("#lm-cron", Input).value = "* * * * *"
+        await pilot.press("ctrl+s")
+        await pilot.pause()
+        assert isinstance(app.screen, ScheduleScreen)
+        assert conn.execute("SELECT COUNT(*) FROM manage_jobs").fetchone()[0] == 0
+
+
+async def test_dry_run_shows_a_preview_and_a_applies_for_real(fake_lists) -> None:  # type: ignore[no-untyped-def]
+    env, fake = fake_lists()
+    w, conn = worker(env)
+    w.snapshot()
+    app = BlocktopApp(env.cfg)
+    async with app.run_test(size=(180, 40)) as pilot:
+        await pilot.press("6", "m", "D")
+        await pilot.pause()
+        assert isinstance(app.screen, RunScreen)
+        await settle(pilot, w)
+        assert "Preview" in str(app.screen.query_one("#run-preview").render())
+        assert any("--dry-run" in c for c in fake.calls())
+        await pilot.press("A")
+        await pilot.pause()
+        assert isinstance(app.screen, RunScreen)
+        await settle(pilot, w)
+        kinds = conn.execute("SELECT params FROM manage_jobs WHERE kind='update' ORDER BY id")
+        params = [r[0] for r in kinds.fetchall()]
+        assert len(params) == 2 and "dry_run" not in params[1]
+
+
+async def test_apply_is_not_offered_for_a_real_run(fake_lists) -> None:  # type: ignore[no-untyped-def]
+    env, _ = fake_lists()
+    w, _conn = worker(env)
+    w.snapshot()
+    app = BlocktopApp(env.cfg)
+    async with app.run_test(size=(180, 40)) as pilot:
+        await pilot.press("6", "m", "u")
+        await pilot.pause()
+        await settle(pilot, w)
+        assert "Preview" not in str(app.screen.query_one("#run-preview").render())
+        await pilot.press("A")
+        await pilot.pause()
+        assert isinstance(app.screen, RunScreen)
+        assert (
+            _conn.execute("SELECT COUNT(*) FROM manage_jobs WHERE kind='update'").fetchone()[0] == 1
+        )

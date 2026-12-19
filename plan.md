@@ -501,6 +501,7 @@ Tests there (`tests/run_tests.sh`): each flag against a fake tree; `--list-env` 
 - **P3 run**: update/only/dry-run/force, progress screen, post-run pull, pending indicator.
 - **P4 extras (v1.5)**: schedule modal (`--install-cron`/`--remove-cron`, 5 fields `[0-9*/,-]`), "apply allow" in the drill-down (runs the two commands `allow.py` already builds, same gate), dry-run diff view (planned changes per file).
 Release v2.0.0 = P1–P3 (renamed from v1.4.0).
+**P4 built (2026-12-19, branch `feat/p4-schedule-allow-diff`):** `T` schedule dialog is a front-end for the script's own cron (`--install-cron`/`--remove-cron`; one schedule, no second scheduler; `schedule.py` validates, minute must be a single number). `A` in the drill-down queues an `allow` job (add: file entry first, then live `unbound-control local_zone`; remove: file only, never `local_zone_remove`). Dry-run preview on the run screen (`RunModel.preview()`: grown/shrunk/same/failed, net, file adds/removes, moves of 10%+) with `A` to apply the same run for real. Job kinds `schedule` and `allow` are gated like edits (`LIST_MANAGE_WEB`).
 
 **Built differently from the design above (2026-12-18):**
 - The UI never opens SSH. It queues jobs in `manage_jobs`; a worker thread in the daemon (own DB connection) runs them via `listmgr` and stores progress in `manage_events` and a status snapshot in `meta` (`lm_*`). Reason: an update takes minutes (longer than PULL_TIMEOUT_SECONDS) and must not block pulls or trip the watchdog; the UI stays database-only.

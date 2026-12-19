@@ -95,7 +95,8 @@ Off by default. With `LIST_MANAGE=on` the Lists view can edit `blocklists.env` a
 | `J` / `K` | Move down / up. Order decides who is credited for a domain several lists share (`DEDUPE=true`) |
 | `c` | Download the highlighted URL on the Firewalla and say if it is a usable list (nothing is installed) |
 | `u` / `s` | Update all lists / only the highlighted one (the others use their cached copy); `s` also works from the plain Lists view |
-| `D` / `F` | Dry run (installs nothing) / force |
+| `D` / `F` | Dry run (installs nothing, then shows a preview; `A` applies it) / force |
+| `T` | Schedule: set or remove the automatic update (also from the plain Lists view) |
 | `R` | Reload the file and status from the Firewalla |
 | `Esc` | Leave manage mode |
 
@@ -103,7 +104,13 @@ Off by default. With `LIST_MANAGE=on` the Lists view can edit `blocklists.env` a
 
 **While an update runs** the run screen shows the script's phases (Lock, Recover, Download, Convert, Plan, Test, Install, Restart, Verify, Rollback) with time per phase, one row per list (state, domains, change against the last run), an overall bar with elapsed and typical time, and banners for the steps that touch live DNS (Unbound restarting, verifying, rolling back) and for silence longer than 20 s. `l` shows the raw output. `Esc` detaches: the run continues on the Firewalla and the header shows `⟳ list update`. When it ends, blocktop pulls again so the Lists view re-indexes the new files.
 
-**Safety.** `blocklists.env` is changed as a whole file: blocktop writes a candidate beside it, runs the script's `--validate` on it, and only then swaps it in, if the live file is still the one it started from. The old file is kept as `blocklists.env.bak.<epoch>` (newest `LIST_ENV_BACKUPS` kept). Names and URLs reach the Firewalla as file contents on stdin, never in a command line. URLs are shown without their query string (tokens) in the UI, Health and logs. Health lists the last edits and updates.
+**Dry-run preview.** `D` runs the script's dry run (download, convert, test; nothing installed). When it ends the screen adds a preview: how many lists grow, shrink or stay the same, the net zone change, how many files would be added, replaced or removed, any list that failed (it would keep its old copy), and lists whose size moved by 10% or more (a changed or broken source shows up here first). `A` then runs the real update with the same lists and options.
+
+**Schedule.** `T` sets or removes the script's own cron entry, the one `update_dns.sh --install-cron` writes (Firewalla's `user_crontab`, so it survives reboots; default `17 4 * * *`). blocktop has no scheduler of its own, so there is one schedule whichever side sets it: set it here or with `--install-cron` and either shows the other's change. Fields are 5 numbers (`*`, `,`, `-`, `/` allowed); the minute must be a single number so a typo cannot update every minute. Presets: daily, weekly, every 12 hours. Setting it needs `sudo -n`, like an update.
+
+**Allow from the drill-down.** With `LIST_MANAGE=on`, `A` in a domain's drill-down asks, then adds the name to `ALLOW_FILE` and allows it in the running Unbound at once (the same two commands `a` copies, built only for names of `a-z 0-9 . _ -`). On a name already in `ALLOW_FILE`, `A` removes its line; blocking resumes at Unbound's next restart or list update (blocktop does not remove zones from the running server, which could unblock a listed name).
+
+**Safety.** `blocklists.env` is changed as a whole file: blocktop writes a candidate beside it, runs the script's `--validate` on it, and only then swaps it in, if the live file is still the one it started from. The old file is kept as `blocklists.env.bak.<epoch>` (newest `LIST_ENV_BACKUPS` kept). Names and URLs reach the Firewalla as file contents on stdin, never in a command line. URLs are shown without their query string (tokens) in the UI, Health and logs. Health lists the last edits, updates, schedule changes and allows.
 
 **Web UI.** The web UI has no login, so the management keys are hidden there unless `LIST_MANAGE_WEB=on`. Turn that on only behind an authenticating proxy.
 

@@ -327,7 +327,9 @@ class HelpScreen(ModalScreen[None]):
              credited for shared domains)   c  Check the URL downloads
   u          Update all lists (live progress; Esc detaches, run goes on)
   s          Update the highlighted list only (also from the plain Lists view)
-  D F        Dry run / force      R  Reload
+  D          Dry run: preview what an update would change; A then applies it
+  F  R       Force an update / Reload
+  T          Schedule: set or remove the automatic daily update (also from the plain view)
 
 [b]Symbols (Domains / TLDs)[/b]
   [red]▲[/]          At least 25% more blocks than the previous period of the same
@@ -408,6 +410,7 @@ class DrillScreen(ModalScreen[None]):
     BINDINGS: ClassVar[list[BindingType]] = [
         Binding("escape,q", "dismiss", "Exit"),
         Binding("a", "copy_allow", "Copy allow commands"),
+        Binding("A", "apply_allow", "Allow / un-allow"),
         Binding("o", "lookup_domain", "Look up"),
     ]
 
@@ -490,11 +493,37 @@ class DrillScreen(ModalScreen[None]):
         t.append("persistent (file must sort before your blocklists):\n", style="dim")
         t.append(persistent, style="green")
         t.append("\n[a] copy both", style="dim")
+        if cast("BlocktopApp", self.app).manage_allowed:
+            t.append("   [A] let blocktop do it", style="dim")
         return t
 
     def action_lookup_domain(self) -> None:
         """Open the reputation lookup for this domain (``o``)."""
         cast("BlocktopApp", self.app).action_lookup(self.domain)
+
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        """``A`` needs list management on and a safe name."""
+        if action == "apply_allow":
+            return cast("BlocktopApp", self.app).manage_allowed and self.allow is not None
+        return True
+
+    def action_apply_allow(self) -> None:
+        """Ask, then have the daemon add the name to ALLOW_FILE (or remove it)."""
+        app = cast("BlocktopApp", self.app)
+        allowed = self.domain not in self.reader.allow_list()
+        text = (
+            f"Allow {self.domain}?\n\nIt is added to {self.reader.cfg.allow_file} on the "
+            "Firewalla and allowed in the running Unbound at once."
+            if allowed
+            else f"Remove {self.domain} from {self.reader.cfg.allow_file}?\n\n"
+            "It is blocked again at Unbound's next restart or update."
+        )
+
+        def done(yes: bool | None) -> None:
+            if yes:
+                app.lm_allow(self.domain, allowed)
+
+        self.app.push_screen(lm.ConfirmScreen(text + "\n\n[y] yes   [n] no"), done)
 
     def action_copy_allow(self) -> None:
         """Copy both allow commands to the clipboard (OSC 52)."""
@@ -815,6 +844,7 @@ class BlocktopApp(App[None]):
         Binding("s", "lm_update_one", "Update selected"),
         Binding("U", "lm_update_one", "Update selected", show=False),
         Binding("D", "lm_dry", "Dry run"),
+        Binding("T", "lm_schedule", "Schedule"),
         Binding("F", "lm_force", "Force"),
         Binding("R", "lm_reload", "Reload"),
     ]
@@ -1435,7 +1465,7 @@ class BlocktopApp(App[None]):
         if action == "lm_mode":
             return not self.lm_mode
         # `u` and `s` also start a run from the read-only status view
-        return self.lm_mode or action in ("lm_update", "lm_update_one")
+        return self.lm_mode or action in ("lm_update", "lm_update_one", "lm_schedule")
 
     def _bt_maximized_changed(self, _value: object) -> None:
         self.refresh_bindings()  # "esc Back" appears / goes
@@ -1616,6 +1646,8 @@ class BlocktopApp(App[None]):
                 self.notify(f"{label}: {res.get('error', 'failed')}", severity="error", timeout=10)
             elif job.kind == "check_url":
                 self.notify(f"{label}: usable list, {res.get('domains', 0):,} domains")
+            elif job.kind in ("schedule", "allow"):
+                self.notify(f"{label}: {res.get('message', 'done')}", timeout=10)
             elif job.kind == "edit" and res.get("changed"):
                 self.notify(f"{label}: saved. Press u to apply it.")
             self.refresh_data()
@@ -1719,6 +1751,28 @@ class BlocktopApp(App[None]):
             return
         self._lm_start_update({"only": [ln.name]}, f"update {ln.name}")
 
+    def action_lm_schedule(self) -> None:
+        """Set or remove the script's automatic-update schedule (its own cron entry)."""
+        st = self._lm_snapshot().status
+        self.push_screen(
+            lm.ScheduleScreen(st.schedule_cron if st else None, st.schedule_live if st else True),
+            self._lm_schedule_chosen,
+        )
+
+    def _lm_schedule_chosen(self, choice: tuple[str, str] | None) -> None:
+        if choice is None:
+            return
+        kind, cron = choice
+        if kind == "set":
+            self._lm_queue("schedule", {"cron": cron}, f"schedule {cron}", "schedule")
+        else:
+            self._lm_queue("schedule", {}, "schedule off", "schedule")
+
+    def lm_allow(self, domain: str, allowed: bool) -> None:
+        """Queue adding ``domain`` to ALLOW_FILE (and live), or removing its entry."""
+        verb = "allow" if allowed else "unallow"
+        self._lm_queue("allow", {"domain": domain, "allowed": allowed}, f"{verb} {domain}", "allow")
+
     def action_lm_dry(self) -> None:
         """Download and build everything but install nothing."""
         self._lm_start_update({"dry_run": True}, "dry run")
@@ -1741,8 +1795,20 @@ class BlocktopApp(App[None]):
         names = [ln.name for ln in snap.lines if ln.kind == "list"]
         typical = self._lm_typical_seconds()
         self.push_screen(
-            lm.RunScreen(self.reader, jid, names, typical), lambda _r: self.refresh_data()
+            lm.RunScreen(self.reader, jid, names, typical, params), self._lm_run_closed
         )
+
+    def _lm_run_closed(self, apply: dict[str, object] | None) -> None:
+        """Back from the run screen; ``apply`` is set when a dry run was approved."""
+        self.refresh_data()
+        if apply is not None:
+            only = apply.get("only")
+            label = (
+                "update " + ",".join(str(n) for n in only)
+                if isinstance(only, list) and only
+                else "update all lists"
+            )
+            self._lm_start_update(apply, label)
 
     def _lm_typical_seconds(self) -> int | None:
         """How long the last full, successful update took (for the "typical" hint)."""

@@ -146,5 +146,5 @@ def test_run_update_streams_events_and_log(fake_lists) -> None:  # type: ignore[
     log: list[str] = []
     rc, _ = mgr(env).run_update(events.append, log.append, only=["hagezi_pro"])
     assert rc == 0 and log == ["downloading hagezi_pro"]
-    assert [e["phase"] for e in events] == ["lock", "fetch", "fetch", "done"]
+    assert [e["phase"] for e in events] == ["lock", "fetch", "fetch", "plan", "done"]
     assert fake.calls() == ["--only hagezi_pro --progress"]

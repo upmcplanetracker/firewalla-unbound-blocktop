@@ -126,7 +126,14 @@ def test_update_job_records_progress_and_requests_a_pull(fake_lists) -> None:  #
     assert job.state == "done" and res["outcome"] == "updated" and res["exit"] == 0
     assert fake.calls()[0] == "--force --only hagezi_pro --progress"
     events = store.job_events(conn, jid)
-    assert [e[2] for e in events] == ["progress", "progress", "log", "progress", "progress"]
+    assert [e[2] for e in events] == [
+        "progress",
+        "progress",
+        "log",
+        "progress",
+        "progress",
+        "progress",
+    ]
     assert json.loads(events[1][3])["list"] == "hagezi_pro"
     assert conn.execute("SELECT COUNT(*) FROM pull_requests WHERE claimed IS NULL").fetchone()[0]
     assert "lm_status" in store.meta_all(conn)
@@ -258,3 +265,67 @@ def test_dirty_flag_follows_edits_and_full_updates(fake_lists) -> None:  # type:
     enqueue(conn, "update", {})
     w.step()
     assert store.meta_get(conn, "lm_dirty") is None
+
+
+def test_schedule_job_sets_and_removes_the_scripts_cron(fake_lists) -> None:  # type: ignore[no-untyped-def]
+    env, fake = fake_lists()
+    w, conn = worker(env)
+    jid = enqueue(conn, "schedule", {"cron": "5 3 * * 0"}, "schedule 5 3 * * 0")
+    w.step()
+    job, res = result(conn, jid)
+    assert job.state == "done" and "every Sunday at 03:05" in res["message"]
+    assert fake.calls()[0] == "--install-cron 5 3 * * 0"
+    jid = enqueue(conn, "schedule", {}, "schedule off")
+    w.step()
+    assert store.job_get(conn, jid).state == "done"  # type: ignore[union-attr]
+    assert "--remove-cron" in fake.calls()
+
+
+def test_schedule_job_rejects_a_bad_expression_without_calling_the_script(fake_lists) -> None:  # type: ignore[no-untyped-def]
+    env, fake = fake_lists()
+    w, conn = worker(env)
+    jid = enqueue(conn, "schedule", {"cron": "* * * * *"})
+    w.step()
+    job, res = result(conn, jid)
+    assert job.state == "failed" and "minute" in res["error"]
+    assert not fake.calls()
+
+
+def test_allow_job_adds_once_and_removes(fake_lists, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    allow_file = tmp_path / "fw" / "00-allow.conf"
+    env, _ = fake_lists(ALLOW_FILE=str(allow_file))
+    w, conn = worker(env)
+    for _ in range(2):  # idempotent
+        jid = enqueue(conn, "allow", {"domain": "Ads.Example.com", "allowed": True})
+        w.step()
+        job, res = result(conn, jid)
+        assert job.state == "done" and "saved to ALLOW_FILE" in res["message"]
+    text = allow_file.read_text()
+    assert text.count('local-zone: "ads.example.com." transparent') == 1
+    assert text.startswith("server:")
+    assert conn.execute("SELECT COUNT(*) FROM pull_requests WHERE claimed IS NULL").fetchone()[0]
+    jid = enqueue(conn, "allow", {"domain": "ads.example.com", "allowed": False})
+    w.step()
+    assert store.job_get(conn, jid).state == "done"  # type: ignore[union-attr]
+    assert "ads.example.com" not in allow_file.read_text()
+
+
+def test_allow_job_refuses_unsafe_names(fake_lists, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    allow_file = tmp_path / "fw" / "00-allow.conf"
+    env, _ = fake_lists(ALLOW_FILE=str(allow_file))
+    w, conn = worker(env)
+    for bad in ("x.com; touch /tmp/pwned", "a b.com", "$(id).com", ""):
+        jid = enqueue(conn, "allow", {"domain": bad, "allowed": True})
+        w.step()
+        assert store.job_get(conn, jid).state == "failed"  # type: ignore[union-attr]
+    assert not allow_file.exists()
+
+
+def test_allow_and_schedule_jobs_are_gated_for_the_web(fake_lists) -> None:  # type: ignore[no-untyped-def]
+    env, fake = fake_lists()
+    w, conn = worker(env)
+    for kind, params in (("allow", {"domain": "a.com", "allowed": True}), ("schedule", {})):
+        jid = enqueue(conn, kind, params, source="web")
+        w.step()
+        assert "LIST_MANAGE_WEB" in result(conn, jid)[1]["error"]
+    assert not fake.calls()

@@ -287,13 +287,17 @@ PYEOF2
   --check-url)
     case "$2" in *html*) cat "$D/check-html.json"; exit 2 ;; esac
     cat "$D/check-ok.json" ;;
+  --install-cron) echo "scheduled: $2" ;;
+  --remove-cron) echo "removed" ;;
   *)
+    out=updated; case " $* " in *" --dry-run "*) out=dry_run ;; esac
     p() { echo "##PROGRESS $1"; }
     p '{"phase":"lock","state":"done"}'
     p '{"phase":"fetch","list":"hagezi_pro","i":1,"n":1,"state":"start"}'
     echo "downloading hagezi_pro"
     p '{"phase":"fetch","list":"hagezi_pro","i":1,"n":1,"state":"ok","domains":300,"prev":250}'
-    p '{"phase":"done","exit":'"${FAKE_RC:-0}"',"outcome":"updated","changed":1}'
+    p '{"phase":"plan","state":"item","action":"update","file":"hagezi_pro.conf"}'
+    p '{"phase":"done","exit":'"${FAKE_RC:-0}"',"outcome":"'"$out"'","changed":1}'
     exit "${FAKE_RC:-0}" ;;
 esac
 """
