@@ -82,7 +82,7 @@ blocktop reads (never writes) the list files in `unbound_local/`, e.g. those bui
 
 ## Allowing a domain
 
-The drill-down (Enter on a domain) shows two commands; `a` copies both. blocktop only displays them: you run them on the Firewalla.
+The drill-down (Enter on a domain) shows two commands; `a` copies both and you run them on the Firewalla. With `LIST_MANAGE=on`, `A` has blocktop run them for you (after asking) and can remove the entry again; see [Managing lists](BLOCKLISTS.md#managing-lists-from-blocktop-v200).
 
 ```bash
 # Now, no restart; lost when Unbound restarts

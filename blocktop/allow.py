@@ -51,6 +51,49 @@ def allow_commands(cfg: Config, domain: str) -> tuple[str, str] | None:
     return now, persistent
 
 
+def _allow_parts(cfg: Config, name: str) -> tuple[str, str, str]:
+    """Quoted ``F=`` path, ``L=`` line and the unbound-control prefix for a safe ``name``."""
+    u = cfg.fw_unbound_dir
+    ctl = f"LD_LIBRARY_PATH={u} {u}/unbound-control -c {u}/unbound.conf"
+    line = f'    local-zone: "{name}." transparent'
+    return f"F={shlex.quote(cfg.allow_file)}", f"L={shlex.quote(line)}", ctl
+
+
+def apply_command(cfg: Config, domain: str) -> str | None:
+    """One command that allows ``domain`` now and persistently (run by blocktop's worker).
+
+    The file entry is written first; its failure fails the command. The live change is
+    best effort and prints ``NOW_OK`` or ``NOW_FAIL``. ``None`` if the name is unsafe.
+    """
+    name = domain.lower().rstrip(".")
+    if not is_safe_domain(name):
+        return None
+    f, line, ctl = _allow_parts(cfg, name)
+    return (
+        f'{f}; {line}; {{ [ -s "$F" ] || echo server: > "$F"; }} && '
+        f'{{ grep -qxF "$L" "$F" || echo "$L" >> "$F"; }} && '
+        f"{{ {ctl} local_zone {name}. transparent >/dev/null 2>&1"
+        " && echo NOW_OK || echo NOW_FAIL; }"
+    )
+
+
+def remove_command(cfg: Config, domain: str) -> str | None:
+    """One command that removes the exact entry :func:`apply_command` wrote (file only).
+
+    Unbound keeps the live allowance until it restarts or the lists are updated; removing a
+    zone from the running server could unblock a listed name, so that is not attempted.
+    """
+    name = domain.lower().rstrip(".")
+    if not is_safe_domain(name):
+        return None
+    f, line, _ctl = _allow_parts(cfg, name)
+    return (
+        f'{f}; {line}; [ -f "$F" ] || exit 0; T=$(mktemp) || exit 1; '
+        '{ grep -vxF -- "$L" "$F" || true; } > "$T" && cat "$T" > "$F"; rc=$?; '
+        'rm -f "$T"; exit $rc'
+    )
+
+
 def parse_allow_file(text: str) -> list[str]:
     """Names allowed by ``local-zone: "<name>." transparent`` (and its variants) lines.
 

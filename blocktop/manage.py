@@ -171,6 +171,8 @@ class ManageWorker:
                 "check_url": self._check_url,
                 "edit": self._edit,
                 "update": self._update,
+                "schedule": self._schedule,
+                "allow": self._allow,
             }[job.kind]
             ok, result = handler(job, params)
         except (ListMgrError, RemoteError, envfile.EnvEditError) as exc:
@@ -218,6 +220,17 @@ class ManageWorker:
             out["error"] = res.message
         self._event(job.id, "log", describe_edit(p))
         return res.ok, out
+
+    def _schedule(self, _job: store.Job, p: dict[str, Any]) -> tuple[bool, dict[str, Any]]:
+        cron = str(p["cron"]) if p.get("cron") else None
+        message = self.mgr.set_schedule(cron)
+        self.snapshot()  # the status line shows the new schedule
+        return True, {"message": message}
+
+    def _allow(self, _job: store.Job, p: dict[str, Any]) -> tuple[bool, dict[str, Any]]:
+        message = self.mgr.set_allowed(str(p.get("domain", "")), bool(p.get("allowed")))
+        store.request_pull(self.conn, "manual", int(self.clock()))  # re-read ALLOW_FILE
+        return True, {"message": message}
 
     def _update(self, job: store.Job, p: dict[str, Any]) -> tuple[bool, dict[str, Any]]:
         logged = 0

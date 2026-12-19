@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlsplit
 
-from blocktop import envfile
+from blocktop import allow, envfile, schedule
 from blocktop.config import Config
 from blocktop.remote import Remote, RemoteError
 
@@ -342,6 +342,45 @@ class ListManager:
         if rc != 0:
             raise ListMgrError(f"install failed (exit {rc}): {err[-120:]}")
         return ApplyResult(True, "saved", backup=f"{self.cfg.list_env_file}.bak.{epoch}")
+
+    # ------------------------------------------------------------ schedule, allow
+
+    def set_schedule(self, cron: str | None) -> str:
+        """Set the script's cron entry (``--install-cron``) or remove it (``None``).
+
+        The expression is validated and shell-quoted; root is needed to edit pi's crontab.
+        """
+        if cron is None:
+            args = "--remove-cron"
+        else:
+            try:
+                args = f"--install-cron {shlex.quote(schedule.normalize(cron))}"
+            except schedule.ScheduleError as exc:
+                raise ListMgrError(f"schedule: {exc}") from exc
+        rc, out, err = self.remote.run_rc(f"sudo -n {self._script} {args}", timeout=60)
+        if rc != 0:
+            if "password is required" in err:
+                raise ListMgrError("sudo -n failed for update_dns.sh (see docs/BLOCKLISTS.md)")
+            raise ListMgrError(f"schedule change failed (exit {rc}): {err[-200:] or out[-200:]!r}")
+        return "schedule removed" if cron is None else f"scheduled: {schedule.describe(cron)}"
+
+    def set_allowed(self, domain: str, allowed: bool) -> str:
+        """Add ``domain`` to ``ALLOW_FILE`` (and allow it live) or remove its entry."""
+        cmd = (
+            allow.apply_command(self.cfg, domain)
+            if allowed
+            else allow.remove_command(self.cfg, domain)
+        )
+        if cmd is None:
+            raise ListMgrError("no safe command for this domain name")
+        rc, out, err = self.remote.run_rc(cmd, timeout=30)
+        if rc != 0:
+            raise ListMgrError(f"could not change {self.cfg.allow_file}: {err[-160:]}")
+        if not allowed:
+            return "removed from ALLOW_FILE; blocking resumes at Unbound's next restart or update"
+        if b"NOW_OK" in out:
+            return "allowed now and saved to ALLOW_FILE"
+        return "saved to ALLOW_FILE; not live yet (Unbound's control socket did not answer)"
 
     # ------------------------------------------------------------ run
 

@@ -19,7 +19,7 @@ from textual.containers import Horizontal, Vertical
 from textual.screen import ModalScreen, Screen
 from textual.widgets import Button, DataTable, Footer, Input, RichLog, Static
 
-from blocktop import envfile, listmgr
+from blocktop import envfile, listmgr, schedule
 from blocktop.runmodel import LABELS, PHASES, STALL_NOTICE, STALL_WARN, RunModel
 from blocktop.store import Job
 from blocktop.ui.data import ManageSnapshot, Reader, ago, fmt_local
@@ -199,6 +199,100 @@ class ConfirmScreen(ModalScreen[bool]):
     def action_no(self) -> None:
         """Declined."""
         self.dismiss(False)
+
+
+class ScheduleScreen(ModalScreen["tuple[str, str] | None"]):
+    """Set or remove the script's automatic-update cron entry (the same one ``--install-cron``
+    writes). Returns ``("set", cron)``, ``("remove", "")`` or ``None`` on cancel."""
+
+    BINDINGS: ClassVar[list[BindingType]] = [
+        Binding("escape", "cancel", "Cancel"),
+        Binding("ctrl+s", "save", "Save"),
+        Binding("ctrl+r", "remove", "Remove schedule"),
+    ]
+    DEFAULT_CSS = """
+    ScheduleScreen { align: center middle; }
+    #lm-sched { width: 80; height: auto; border: thick $accent; padding: 1 2;
+                background: $surface; }
+    #lm-sched Input { margin-bottom: 1; }
+    #lm-sched Horizontal { height: auto; margin-bottom: 1; }
+    #lm-sched Button { margin-right: 1; }
+    #lm-sched-desc, #lm-sched-err { height: auto; }
+    """
+
+    def __init__(self, current: str | None, live: bool) -> None:
+        super().__init__()
+        self.current, self.live = current, live
+
+    def compose(self) -> ComposeResult:
+        """Form: current schedule, cron field, presets, actions."""
+        now = "none: lists update only when you press u"
+        if self.current:
+            now = f"{schedule.describe(self.current)} ({self.current})"
+            now += "" if self.live else " - saved, not in the live crontab yet"
+        with Vertical(id="lm-sched"):
+            yield Static(Text("Automatic updates", style="bold"))
+            yield Static(f"Now: {now}")
+            yield Static("Cron: minute hour day-of-month month day-of-week")
+            yield Input(self.current or schedule.DEFAULT, id="lm-cron")
+            yield Static(id="lm-sched-desc")
+            with Horizontal():
+                for key, label, _cron in schedule.PRESETS:
+                    yield Button(label, id=f"lm-preset-{key}")
+            yield Static(id="lm-sched-err")
+            with Horizontal():
+                yield Button("Save", id="lm-sched-save", variant="primary")
+                yield Button("Remove schedule", id="lm-sched-remove")
+                yield Button("Cancel", id="lm-sched-cancel")
+        yield Footer()
+
+    def on_mount(self) -> None:
+        """Focus the cron field and describe it."""
+        self.query_one("#lm-cron", Input).focus()
+        self._describe()
+
+    def _describe(self) -> None:
+        raw = self.query_one("#lm-cron", Input).value
+        out = self.query_one("#lm-sched-desc", Static)
+        try:
+            out.update(Text(f"= {schedule.describe(schedule.normalize(raw))}", style="green"))
+        except schedule.ScheduleError as exc:
+            out.update(Text(str(exc), style="yellow"))
+
+    @on(Input.Changed, "#lm-cron")
+    def _changed(self) -> None:
+        self.query_one("#lm-sched-err", Static).update("")
+        self._describe()
+
+    @on(Button.Pressed)
+    def _pressed(self, event: Button.Pressed) -> None:
+        bid = event.button.id or ""
+        if bid.startswith("lm-preset-"):
+            preset = {k: c for k, _l, c in schedule.PRESETS}[bid.removeprefix("lm-preset-")]
+            self.query_one("#lm-cron", Input).value = preset
+        elif bid == "lm-sched-save":
+            self.action_save()
+        elif bid == "lm-sched-remove":
+            self.action_remove()
+        elif bid == "lm-sched-cancel":
+            self.action_cancel()
+
+    def action_save(self) -> None:
+        """Validate and return the expression."""
+        try:
+            cron = schedule.normalize(self.query_one("#lm-cron", Input).value)
+        except schedule.ScheduleError as exc:
+            self.query_one("#lm-sched-err", Static).update(Text(str(exc), style="bold red"))
+            return
+        self.dismiss(("set", cron))
+
+    def action_remove(self) -> None:
+        """Ask to remove the schedule."""
+        self.dismiss(("remove", ""))
+
+    def action_cancel(self) -> None:
+        """Close without changes."""
+        self.dismiss(None)
 
 
 class EditScreen(ModalScreen["dict[str, str] | None"]):
@@ -437,26 +531,54 @@ RESULT_TEXT = {
 }  # fmt: skip
 
 
-class RunScreen(Screen[None]):
+def preview_text(m: RunModel) -> Text:
+    """The dry-run diff: what the real update would do, in a few lines."""
+    p = m.preview()
+    t = Text("\n Preview, nothing was installed:\n", style="bold cyan")
+    t.append(
+        f"  {p.grew} list(s) grow, {p.shrank} shrink, {p.same} unchanged"
+        + (f", {p.failed} could not be downloaded (would keep the old copy)" if p.failed else "")
+        + f"; net {p.net:+,} zones\n"
+    )
+    t.append(f"  files: {p.installs} to add or replace, {p.removes} to remove\n")
+    for name, before, after in p.big:
+        d = after - before
+        t.append(
+            f"  {name}: {before:,} → {after:,} ({d:+,}, {100 * d / before:+.0f}%)\n",
+            style="green" if d > 0 else "red",
+        )
+    if p.big:
+        t.append("  (large moves can mean a changed or broken source: worth a look)\n", style="dim")
+    return t
+
+
+class RunScreen(Screen["dict[str, object] | None"]):
     """Live progress of an update job. Esc detaches: the run continues on the Firewalla and
-    the header keeps showing it."""
+    the header keeps showing it. After a dry run, ``A`` starts the real update."""
 
     BINDINGS: ClassVar[list[BindingType]] = [
         Binding("escape", "detach", "Back (run continues)"),
         Binding("l", "toggle_log", "Raw log"),
+        Binding("A", "apply", "Apply this update"),
     ]
     DEFAULT_CSS = """
     #run { height: 1fr; padding: 0 1; }
     #run-lists { height: 1fr; }
     #run-log { height: 12; display: none; border: round $primary; }
-    #run-impact, #run-stall, #run-result { height: auto; }
+    #run-impact, #run-stall, #run-result, #run-preview { height: auto; }
     """
 
     def __init__(
-        self, reader: Reader, job_id: int, names: list[str], typical: int | None = None
+        self,
+        reader: Reader,
+        job_id: int,
+        names: list[str],
+        typical: int | None = None,
+        params: dict[str, object] | None = None,
     ) -> None:
         super().__init__()
         self.reader, self.job_id, self.typical = reader, job_id, typical
+        self.params = params or {}
         self.model = RunModel()
         self.model.expect(names)
         self._last = 0
@@ -472,6 +594,7 @@ class RunScreen(Screen[None]):
             yield Static(id="run-bar")
             yield Static(id="run-stall")
             yield Static(id="run-result")
+            yield Static(id="run-preview")
             yield RichLog(id="run-log", wrap=True, markup=False)
         yield Footer()
 
@@ -490,6 +613,20 @@ class RunScreen(Screen[None]):
     def action_detach(self) -> None:
         """Leave the screen; the run goes on."""
         self.dismiss(None)
+
+    def _dry_done(self) -> bool:
+        return bool(self.params.get("dry_run")) and self.model.finished and self.model.ok
+
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        """``A`` exists only once a dry run has finished well."""
+        if action == "apply":
+            return self._dry_done()
+        return True
+
+    def action_apply(self) -> None:
+        """Close and start the real update with the same lists and options."""
+        if self._dry_done():
+            self.dismiss({k: v for k, v in self.params.items() if k != "dry_run"})
 
     def action_toggle_log(self) -> None:
         """Show or hide the raw script output."""
@@ -523,6 +660,8 @@ class RunScreen(Screen[None]):
         stall = m.stalled_for(now) if job and job.state == "running" else 0
         self.query_one("#run-stall", Static).update(self._stall_text(stall, job))
         self.query_one("#run-result", Static).update(self._result_text(job))
+        self.query_one("#run-preview", Static).update(preview_text(m) if self._dry_done() else "")
+        self.refresh_bindings()
 
     def _fill_lists(self, now: int) -> None:
         table = self.query_one("#run-lists", DataTable)
@@ -557,6 +696,7 @@ class RunScreen(Screen[None]):
             t = Text(f" {msg}", style=style)
             if m.changed:
                 t.append(f"  ({m.changed} file(s) changed)")
+            t.append("   A applies this update" if self._dry_done() else "", style="bold")
             t.append("   Esc to close", style="dim")
             return t
         if job is not None and job.state == "failed":
@@ -577,7 +717,7 @@ def health_lines(reader: Reader, now: int, tz: ZoneInfo) -> list[str]:
         f"last run {last}, checked {ago(snap.at, now)}"
     ]
     for j in reader.recent_jobs(None, 8):
-        if j.kind in ("edit", "update"):
+        if j.kind in ("edit", "update", "schedule", "allow"):
             mark = {"done": "✔", "failed": "✘"}.get(j.state, "…")
             when = fmt_local(j.requested, tz, "%m-%d %H:%M")
             lines.append(f"  {when} {mark} {j.detail} ({j.source})")

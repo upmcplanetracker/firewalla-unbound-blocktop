@@ -1268,7 +1268,7 @@ def client_names(conn: sqlite3.Connection) -> dict[str, ClientNames]:
 # ------------------------------------------------------------ list management
 # The UI queues jobs and reads progress; the daemon's worker thread runs them over SSH.
 
-JOB_KINDS = frozenset({"refresh", "check_url", "edit", "update"})
+JOB_KINDS = frozenset({"refresh", "check_url", "edit", "update", "schedule", "allow"})
 JOB_KEEP_SECONDS = 30 * DAY  # audit trail: the last month of who changed what
 
 

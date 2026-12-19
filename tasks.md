@@ -123,5 +123,5 @@ Done: v1 (§12/§14), v1.1 (§15), v1.2 (§16). Current: plan.md §18. Branch: `
 - [x] docs: README line, BLOCKLISTS, CONFIG, FIREWALLA, SECURITY, ARCHITECTURE, `.env.example`, help
 - [ ] verify on the box (§36.8): `sudo -n` works, one real update from the UI
 - [ ] sync markdown with firewalla-huge-blocklists (its `docs/CONFIGURATION.md` "Machine-readable interface")
-- [ ] P4 (later): schedule modal, apply-allow from drill-down, dry-run diff view
+- [x] P4: schedule modal, apply-allow from drill-down, dry-run preview (branch `feat/p4-schedule-allow-diff`)
 - [ ] PR → `main`

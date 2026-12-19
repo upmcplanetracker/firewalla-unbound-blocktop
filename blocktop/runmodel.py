@@ -37,6 +37,23 @@ STALL_WARN = 60
 GOOD_OUTCOMES = frozenset({"updated", "unchanged", "dry_run", "ok"})
 
 
+@dataclass(frozen=True, slots=True)
+class Preview:
+    """What a finished run (usually a dry run) would change, from its progress events."""
+
+    grew: int
+    shrank: int
+    same: int
+    failed: int
+    net: int
+    installs: int
+    removes: int
+    big: tuple[tuple[str, int, int], ...]  # (list, before, after), moves of 10% or more
+
+
+BIG_MOVE = 0.10
+
+
 @dataclass(slots=True)
 class PhaseRun:
     """One phase of the run."""
@@ -186,6 +203,31 @@ class RunModel:
             elif phase == "fetch" and run.state == "active" and self.n_lists:
                 got += weight * min(1.0, self.lists_done / self.n_lists)
         return min(0.99, got / total)
+
+    def preview(self) -> Preview:
+        """Summarise per-list zone changes and the planned file changes."""
+        grew = shrank = same = failed = net = 0
+        big: list[tuple[str, int, int]] = []
+        for r in self.lists.values():
+            if r.state in ("failed", "kept"):
+                failed += 1
+                continue
+            d = r.delta
+            if d is None:
+                continue
+            net += d
+            if d > 0:
+                grew += 1
+            elif d < 0:
+                shrank += 1
+            else:
+                same += 1
+            if r.prev and abs(d) / r.prev >= BIG_MOVE and r.domains is not None:
+                big.append((r.name, r.prev, r.domains))
+        big.sort(key=lambda t: -abs(t[2] - t[1]))
+        installs = sum(1 for a, _f in self.items if a in ("add", "update"))
+        removes = sum(1 for a, _f in self.items if a == "remove")
+        return Preview(grew, shrank, same, failed, net, installs, removes, tuple(big[:5]))
 
     def stalled_for(self, now: int) -> int:
         """Seconds since the last event while the run is still going (0 once finished)."""

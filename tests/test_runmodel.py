@@ -110,3 +110,37 @@ def test_unknown_events_are_ignored() -> None:
     m = RunModel()
     feed(m, (1, {"phase": "from-the-future", "state": "start"}), (1, {}))
     assert m.current is None and not m.finished
+
+
+def test_preview_summarises_a_dry_run() -> None:
+    m = RunModel()
+    ev = [
+        {
+            "phase": "fetch",
+            "list": "a",
+            "i": 1,
+            "n": 4,
+            "state": "ok",
+            "domains": 1200,
+            "prev": 1000,
+        },
+        {
+            "phase": "fetch",
+            "list": "b",
+            "i": 2,
+            "n": 4,
+            "state": "ok",
+            "domains": 990,
+            "prev": 1000,
+        },
+        {"phase": "fetch", "list": "c", "i": 3, "n": 4, "state": "ok", "domains": 500, "prev": 500},
+        {"phase": "fetch", "list": "d", "i": 4, "n": 4, "state": "failed"},
+        {"phase": "plan", "state": "item", "action": "update", "file": "a.conf"},
+        {"phase": "plan", "state": "item", "action": "remove", "file": "old.conf"},
+    ]
+    for i, e in enumerate(ev):
+        m.feed(100 + i, e)
+    p = m.preview()
+    assert (p.grew, p.shrank, p.same, p.failed, p.net) == (1, 1, 1, 1, 190)
+    assert (p.installs, p.removes) == (1, 1)
+    assert p.big == (("a", 1000, 1200),)
