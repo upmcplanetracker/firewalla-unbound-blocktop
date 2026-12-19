@@ -11,11 +11,13 @@ joined to its client by (domain, ts ± 1). rsyslog may fold repeats into
 ``message repeated N times: [ … ]``; one row is enough for the join. ``[ACL][Blocked]`` lines
 are Firewalla's own rules (never reach Unbound) and are ignored.
 
-The file belongs to Firewalla: blocktop only stats and reads it. Firewalla rotates it about
-every 10 minutes (``.1`` plain, older ones gzip), so it is polled every
-``CLIENT_PULL_MINUTES`` and right before every Unbound pull. The read position is
-(inode, offset) in ``meta``; if the tracked inode is no longer the current file or ``.1``,
-the lines in between are gone (a *gap*): counted, logged and shown in Health.
+The file belongs to Firewalla: blocktop only stats and reads it. Firewalla rotates it by
+size (about 270 KB: every 15 to 30 minutes normally, much faster in a burst of queries; ``.1``
+plain, older ones gzip), so it is polled every ``CLIENT_PULL_MINUTES`` and right before every
+Unbound pull. The read position is (inode, offset) in ``meta``; if the tracked file is no
+longer the current file or ``.1``, the lines in between were rotated into ``.N.gz``. Those are
+read back (``zcat``) when they reach back to the last read; only when they do not is it a
+*gap*: counted, logged and shown in Health.
 """
 
 from __future__ import annotations
@@ -43,6 +45,8 @@ _ACL = re.compile(
 )
 _NAME = re.compile(r"[a-z0-9_-]+(\.[a-z0-9_-]+)*")
 _T = TypeVar("_T")
+ARCHIVE_MARGIN = 120  # seconds before the last read still taken from an archive
+MAX_ARCHIVES = 12  # gzipped rotations read to close one gap
 HEAD_BYTES = 256  # start of the tracked file, hashed to notice it was emptied in place
 
 
@@ -55,6 +59,7 @@ class AclStats:
     ignored: int = 0
     errors: int = 0
     gap: bool = False
+    recovered: int = 0  # rows read back from the gzipped rotations after a gap
     first_ts: int | None = None  # oldest row read (sets ``acl_since`` on the first poll)
 
 
@@ -202,7 +207,8 @@ def _plan_truncated(
         return None  # same content, just grown
     if old is not None and old_head == digest and old.size >= offset:
         return [(old, offset, True), (cur, 0, False)], False
-    return [(cur, 0, False)], True
+    # The file we were reading is in ``.2.gz`` or older, so ``.1`` is all new to us.
+    return ([(old, 0, True)] if old else []) + [(cur, 0, False)], True
 
 
 def poll(conn: sqlite3.Connection, remote: Remote, cfg: Config, now: int) -> AclStats:
@@ -221,12 +227,26 @@ def poll(conn: sqlite3.Connection, remote: Remote, cfg: Config, now: int) -> Acl
     plan, stats.gap = truncated or _plan(cur, old, inode, offset)
     resolver = NoMacResolver(remote, cfg)
     if stats.gap:
-        gaps = int(store.meta_get(conn, "acl_gaps", "0") or 0) + 1
-        store.meta_set(conn, acl_gaps=gaps, acl_last_gap=now)
-        log.warning(
-            "client log: lines were rotated away before they could be read "
-            "(CLIENT_PULL_MINUTES too long, or blocktop was down); blocks then show client '?'"
-        )
+        since = int(store.meta_get(conn, "acl_read_ts", "0") or 0)
+        if (
+            inode
+            and since
+            and _recover(conn, remote, cfg, resolver=resolver, stats=stats, now=now, since=since)
+        ):
+            stats.gap = False
+            log.info(
+                "client log: lines were rotated past .1 between reads; recovered %d from the "
+                "gzipped rotations",
+                stats.recovered,
+            )
+        else:
+            gaps = int(store.meta_get(conn, "acl_gaps", "0") or 0) + 1
+            store.meta_set(conn, acl_gaps=gaps, acl_last_gap=now)
+            log.warning(
+                "client log: lines were rotated away before they could be read "
+                "(CLIENT_PULL_MINUTES too long, or blocktop was down) and the gzipped "
+                "rotations do not cover them; blocks then show client '?'"
+            )
     for f, start, final in plan:
         pos = _read(
             conn, remote, cfg, f=f, pos=start, final=final, stats=stats, now=now, resolver=resolver
@@ -239,10 +259,53 @@ def poll(conn: sqlite3.Connection, remote: Remote, cfg: Config, now: int) -> Acl
             # The current file was rotated mid-read: keep the position _read committed for
             # its inode, so the next poll resumes it from .1 instead of re-reading it all.
             break
+    store.meta_set(conn, acl_read_ts=now)
     if store.meta_get(conn, "acl_since") is None:
         # Blocks older than this keep dnsmasq's 127.0.0.1 ("before client tracking").
         store.meta_set(conn, acl_since=stats.first_ts or now)
     return stats
+
+
+def _recover(
+    conn: sqlite3.Connection,
+    remote: Remote,
+    cfg: Config,
+    *,
+    resolver: NoMacResolver,
+    stats: AclStats,
+    now: int,
+    since: int,
+) -> bool:
+    """Load the lines that rotated into ``.N.gz`` since the last read (``since``).
+
+    Only rows from just before ``since`` on are stored. Returns ``True`` when the oldest
+    file read still has lines from before ``since``: then nothing in between is missing.
+    Any failure other than losing the connection just leaves the gap in place.
+    """
+    try:
+        wanted = sorted(
+            (n for n, mtime in remote.acl_archives() if mtime >= since - ARCHIVE_MARGIN)
+        )[:MAX_ARCHIVES]
+        oldest: int | None = None
+        for n in reversed(wanted):  # oldest rotation first
+            with tempfile.TemporaryFile(dir=cfg.run_dir) as fh:
+                remote.read_acl_archive(n, fh)
+                fh.seek(0)
+                data = fh.read()
+            rows = parse_chunk(data, AclStats())
+            if rows:
+                low = min(r.ts for r in rows)
+                oldest = low if oldest is None else min(oldest, low)
+            rows = [r for r in rows if r.ts >= since - ARCHIVE_MARGIN]
+            store.acl_commit(conn, resolver.resolve(rows), now)
+            stats.recovered += len(rows)
+            stats.bytes += len(data)
+    except RemoteError as exc:
+        if exc.kind in {"hostkey", "auth", "network", "timeout", "exec"}:
+            raise
+        log.warning("client log: could not read the gzipped rotations: %s", exc)
+        return False
+    return oldest is not None and oldest <= since
 
 
 def _read(

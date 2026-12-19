@@ -7,6 +7,7 @@ lose data silently, crash the daemon or repeat work on retry (plan.md §32, §37
 from __future__ import annotations
 
 import dataclasses
+import gzip
 import http.client
 import json
 import logging
@@ -508,7 +509,58 @@ def test_acl_two_copytruncates_between_polls_is_a_gap(make_env) -> None:  # type
     env.acl_copytruncate()  # .1 no longer starts like the file we were reading
     env.acl_append(acl_line(T0 + 3, "c.example", MAC1))
     assert _acl_poll(env, conn).gap
-    assert _acl_rows(conn) == ["a.example", "c.example"]
+    # "lost" went to .2 (not gzipped here, so out of reach); .1 is read, it is all new
+    assert sorted(_acl_rows(conn)) == ["a.example", "c.example", "lost2.example"]
+
+
+def _gzip_dot2(env, mtime: int) -> None:  # type: ignore[no-untyped-def]
+    """Firewalla gzips ``.2`` after the second rotation; stamp it with its rotation time."""
+    src = env.acl.with_name(env.acl.name + ".2")
+    dst = src.with_name(src.name + ".gz")
+    dst.write_bytes(gzip.compress(src.read_bytes()))
+    src.unlink()
+    os.utime(dst, (mtime, mtime))
+
+
+def test_acl_gap_is_recovered_from_the_gzipped_rotations(make_env) -> None:  # type: ignore[no-untyped-def]
+    env = make_env(CLIENTS="on")
+    conn = env.conn()
+    env.puller(conn)
+    env.clock.now = T0 + 10
+    env.acl_append(acl_line(T0, "a.example", MAC1))
+    _acl_poll(env, conn)
+    env.acl_append(acl_line(T0 + 11, "lost.example", MAC1))
+    env.acl_copytruncate()
+    env.acl_append(acl_line(T0 + 12, "lost2.example", MAC1))
+    env.acl_copytruncate()  # the file we were reading is .2 now
+    _gzip_dot2(env, T0 + 20)
+    env.acl_append(acl_line(T0 + 13, "c.example", MAC1))
+    env.clock.now = T0 + 30
+    stats = _acl_poll(env, conn)
+    assert not stats.gap and stats.recovered >= 2
+    assert store.meta_get(conn, "acl_gaps") is None
+    assert set(_acl_rows(conn)) == {"a.example", "lost.example", "lost2.example", "c.example"}
+    assert _acl_poll(env, conn).rows == 0  # nothing read twice
+
+
+def test_acl_gap_stays_a_gap_when_the_archives_do_not_reach_back(make_env) -> None:  # type: ignore[no-untyped-def]
+    env = make_env(CLIENTS="on")
+    conn = env.conn()
+    env.puller(conn)
+    env.clock.now = T0 + 10
+    env.acl_append(acl_line(T0, "a.example", MAC1))
+    _acl_poll(env, conn)
+    env.acl_append(acl_line(T0 + 11, "lost.example", MAC1))
+    env.acl_copytruncate()
+    env.acl_append(acl_line(T0 + 12, "lost2.example", MAC1))
+    env.acl_copytruncate()
+    env.acl.with_name(env.acl.name + ".2").unlink()
+    gz = env.acl.with_name(env.acl.name + ".3.gz")
+    gz.write_bytes(gzip.compress(acl_line(T0 + 500, "later.example", MAC1).encode()))
+    os.utime(gz, (T0 + 600, T0 + 600))  # newer than the last read, but starts after it: a hole
+    env.clock.now = T0 + 700
+    assert _acl_poll(env, conn).gap
+    assert store.meta_get(conn, "acl_gaps") == "1"
 
 
 def test_block_after_copytruncate_gets_its_device(make_env) -> None:  # type: ignore[no-untyped-def]

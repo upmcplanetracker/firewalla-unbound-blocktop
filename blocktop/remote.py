@@ -34,6 +34,8 @@ ROTATED_SUFFIX_RE = re.compile(r"^\.[0-9]{10}$")
 FW_MAC_RE = re.compile(r"[0-9A-F]{2}(:[0-9A-F]{2}){5}")
 FW_NAME_FIELDS = ("name", "userLocalDomain", "localDomain", "dhcpName", "dnsmasq.dhcp.leaseName")
 FW_SUFFIX_KEY = "local:domain:suffix"
+ACL_ARCHIVE_RE = re.compile(r"\.([0-9]{1,3})\.gz$")
+MAX_ARCHIVE_BYTES = 32 * 1024 * 1024  # decompressed bytes read from one rotated ACL file
 IP_BATCH = 200  # addresses per redis-cli call
 # Blocklist file names returned by `find` are only used if they look like this.
 LIST_FILE_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$")
@@ -417,6 +419,31 @@ class Remote:
             ok = len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit()
             found.append(RemoteFile(int(parts[0]), int(parts[1]), path) if ok else None)
         return found[0], found[1]
+
+    def acl_archives(self) -> list[tuple[int, int]]:
+        """``[(n, mtime)]`` of the gzipped rotations ``ACL_LOG.N.gz`` (read-only ``stat``).
+
+        The mtime of a rotated file is when it was last written, i.e. when it was rotated.
+        """
+        path = shlex.quote(self.cfg.acl_log)
+        cmd = (
+            f'for f in {path}.[0-9]*.gz; do if test -f "$f"; then stat -c "%Y %n" -- "$f"; fi; done'
+        )
+        prefix = f"{self.cfg.acl_log}."
+        found: list[tuple[int, int]] = []
+        for line in self._run(cmd).decode("utf-8", "replace").splitlines():
+            stamp, _, name = line.partition(" ")
+            m = ACL_ARCHIVE_RE.search(name)
+            if stamp.isdigit() and name.startswith(prefix) and m and name == f"{prefix}{m[1]}.gz":
+                found.append((int(m[1]), int(stamp)))
+        return found
+
+    def read_acl_archive(self, n: int, out: BinaryIO) -> None:
+        """Stream ``ACL_LOG.<n>.gz`` decompressed (``zcat``, capped at ``MAX_ARCHIVE_BYTES``)."""
+        if not 1 <= n <= 999:
+            raise RemoteError("refused", "unexpected ACL archive number")
+        path = shlex.quote(f"{self.cfg.acl_log}.{int(n)}.gz")
+        self._run(f"zcat -- {path} | head -c {MAX_ARCHIVE_BYTES}", out=out)
 
     def acl_heads(self, length: int) -> tuple[str | None, str | None]:
         """sha256 of the first ``length`` bytes of ``(ACL_LOG, ACL_LOG.1)``; ``None`` if missing.
