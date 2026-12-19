@@ -29,10 +29,18 @@ from blocktop.config import Config
 
 ROTATED_SUFFIX_RE = re.compile(r"^\.[0-9]{10}$")
 # Firewalla's device hashes: host:mac:<upper-case MAC>; fields tried for a display name, in
-# order. bname/bonjourName/detect are deliberately not used: they come from Bonjour and can
-# be wrong (a host sharing a printer shows up as "Generic PCL Laser Printer").
+# order. bname/bonjourName come from Bonjour and can be wrong (a host sharing a printer shows
+# up as "Generic PCL Laser Printer"), so they are the last resort, after every other name.
 FW_MAC_RE = re.compile(r"[0-9A-F]{2}(:[0-9A-F]{2}){5}")
-FW_NAME_FIELDS = ("name", "userLocalDomain", "localDomain", "dhcpName", "dnsmasq.dhcp.leaseName")
+FW_NAME_FIELDS = (
+    "name",
+    "userLocalDomain",
+    "localDomain",
+    "dhcpName",
+    "dnsmasq.dhcp.leaseName",
+    "bname",
+    "bonjourName",
+)
 FW_SUFFIX_KEY = "local:domain:suffix"
 IP_BATCH = 200  # addresses per redis-cli call
 # Blocklist file names returned by `find` are only used if they look like this.
@@ -460,7 +468,7 @@ class Remote:
     # ------------------------------------- Firewalla device names (Redis, read-only)
 
     def firewalla_names(self, macs: list[str]) -> tuple[str, dict[str, list[str]]]:
-        """``(lan_suffix, {MAC: [name, userLocalDomain, localDomain, dhcpName, leaseName]})``.
+        """``(lan_suffix, {MAC: [one value per field of FW_NAME_FIELDS]})``.
 
         One ``redis-cli`` per call, commands on stdin (``HMGET`` / ``GET`` only, read-only).
         MACs must be ``AA:BB:…`` (checked; anything else is refused before the call). Empty

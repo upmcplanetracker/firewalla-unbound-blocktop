@@ -12,7 +12,9 @@ A MAC's name, first match wins:
 2. the name set in the Firewalla app (Redis ``host:mac:<MAC>`` field ``name``)
 3. Firewalla's own ``<host>.lan`` name (``userLocalDomain`` / ``localDomain`` + suffix)
 4. the DHCP hostname (``dhcpName`` / ``dnsmasq.dhcp.leaseName``)
-5. the MAC
+5. the Bonjour name Firewalla learned (``bname`` / ``bonjourName``): last resort, because it
+   can be wrong (a host sharing a printer)
+6. the MAC
 
 Firewalla names are data from the network (a device picks its own DHCP name): they are
 cleaned here (control characters removed, length capped) and callers still render them as
@@ -62,12 +64,17 @@ def clean(value: str) -> str:
 
 
 def from_firewalla(fields: Sequence[str], suffix: str) -> ClientNames:
-    """``ClientNames`` from ``[name, userLocalDomain, localDomain, dhcpName, leaseName]``."""
-    name, user_local, local, dhcp, lease = (clean(f) for f in (*fields, "", "", "", "", "")[:5])
+    """``ClientNames`` from ``[name, userLocalDomain, localDomain, dhcpName, leaseName, bname,
+    bonjourName]`` (missing trailing fields count as empty)."""
+    name, user_local, local, dhcp, lease, bname, bonjour = (
+        clean(f) for f in (*fields, *([""] * 7))[:7]
+    )
     suffix = suffix.strip().strip(".")
     suffix = suffix if _SUFFIX.fullmatch(suffix) else DEFAULT_LAN_SUFFIX
     host = next((h for h in (user_local, local) if _HOST_LABEL.fullmatch(h)), "")
-    return ClientNames(name, f"{host}.{suffix}".lower() if host else "", dhcp or lease)
+    lan = f"{host}.{suffix}".lower() if host else ""
+    # The Bonjour name rides in the last slot: it is only reached when nothing else is known.
+    return ClientNames(name, lan, dhcp or lease or bname or bonjour)
 
 
 def label(cfg: Config, client: str, names: Names | None = None) -> str:
