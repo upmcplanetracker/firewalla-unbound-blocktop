@@ -109,7 +109,7 @@ Which device each block came from. Off by default. Unbound only sees Firewalla's
 
 What the Clients view shows:
 
-- The device's name, first match wins: `CLIENT_NAMES`; the name you gave it in the Firewalla app; Firewalla's `<host>.lan` name (its local-domain suffix, `lan` unless you changed it); its DHCP hostname; the MAC. Names Firewalla learned from Bonjour (`bname`) are never used: they can be wrong, e.g. a host sharing a printer shows as "Generic PCL Laser Printer". Long names wrap.
+- The device's name, first match wins: `CLIENT_NAMES`; the name you gave it in the Firewalla app; Firewalla's `<host>.lan` name (its local-domain suffix, `lan` unless you changed it); its DHCP hostname; the name Firewalla learned from Bonjour (`bname` / `bonjourName`); the MAC. The Bonjour name is the last resort because it can be wrong, e.g. a host sharing a printer shows as "Generic PCL Laser Printer"; any other name wins over it. Long names wrap.
 - Enter on a client, or a click on a client name in a domain's drill-down: every name it has, MAC, IPv4, IPv6 and network, per-window counts and top blocked domains.
 - **several clients**: two or more devices asked for the same name in the same second (a device one second off no longer counts when another asked in that exact second).
 - **this Firewalla**: the Firewalla's own lookups. dnsmasq logs them without a MAC (`ff:ff:ff:ff:ff:ff`); blocktop recognises its addresses (`ip -o addr show`, read-only).
