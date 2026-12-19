@@ -380,3 +380,35 @@ def test_pending_from_before_the_baseline_stays_until_a_full_update(fake_lists) 
     enqueue(conn, "update")
     w.step()
     assert not store.meta_get(conn, "lm_dirty")
+
+
+def test_single_update_of_the_only_edited_list_clears_the_pending_flag(fake_lists) -> None:  # type: ignore[no-untyped-def]
+    """Add a list, press s on it: the edit is applied, so the 'not applied' banner must go."""
+    env, _ = fake_lists()
+    w, conn = worker(env)
+    enqueue(conn, "update")
+    w.step()
+    enqueue(conn, "edit", {"op": "toggle", "name": "hagezi_pro", "enabled": False})
+    w.step()
+    assert store.meta_get(conn, "lm_dirty")
+    enqueue(conn, "update", {"only": ["hagezi_pro"]})
+    w.step()
+    assert store.meta_get(conn, "lm_dirty") is None
+    assert store.meta_get(conn, "lm_dirty_names") is None
+
+
+def test_single_update_keeps_the_flag_while_another_list_has_a_pending_edit(fake_lists) -> None:  # type: ignore[no-untyped-def]
+    env, _ = fake_lists()
+    w, conn = worker(env)
+    enqueue(conn, "update")
+    w.step()
+    enqueue(conn, "edit", {"op": "toggle", "name": "hagezi_pro", "enabled": False})
+    w.step()
+    enqueue(conn, "edit", {"op": "toggle", "name": "oisd_big", "enabled": False})
+    w.step()
+    enqueue(conn, "update", {"only": ["hagezi_pro"]})
+    w.step()
+    assert store.meta_get(conn, "lm_dirty")
+    enqueue(conn, "update")
+    w.step()
+    assert store.meta_get(conn, "lm_dirty") is None

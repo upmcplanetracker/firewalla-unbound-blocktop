@@ -239,7 +239,15 @@ class ManageWorker:
             # Pending only if the file now differs from what the last full update used: an
             # edit and its undo (on, off) leave nothing to apply.
             same = applied is not None and envfile.sha(new) == applied
-            store.meta_set(self.conn, lm_dirty=None if same else int(self.clock()))
+            if same:
+                store.meta_set(self.conn, lm_dirty=None, lm_dirty_names=None)
+            else:
+                names = self._dirty_names() | {str(p.get("name", ""))}
+                store.meta_set(
+                    self.conn,
+                    lm_dirty=int(self.clock()),
+                    lm_dirty_names=json.dumps(sorted(names)),
+                )
         out: dict[str, Any] = {
             "changed": res.ok,
             "message": res.message,
@@ -250,6 +258,14 @@ class ManageWorker:
             out["error"] = res.message
         self._event(job.id, "log", describe_edit(p))
         return res.ok, out
+
+    def _dirty_names(self) -> set[str]:
+        """Lists edited since the last update that applied everything (``lm_dirty_names``)."""
+        try:
+            raw = json.loads(store.meta_get(self.conn, "lm_dirty_names") or "[]")
+        except ValueError:
+            return set()
+        return {str(n) for n in raw} if isinstance(raw, list) else set()
 
     def _schedule(self, _job: store.Job, p: dict[str, Any]) -> tuple[bool, dict[str, Any]]:
         cron = str(p["cron"]) if p.get("cron") else None
@@ -278,9 +294,10 @@ class ManageWorker:
                 logged += 1
                 self._event(job.id, "log", line[:500])
 
-        full = not p.get("dry_run") and not p.get("only")
+        only = [str(n) for n in p.get("only", [])]
+        full = not p.get("dry_run") and not only
         try:
-            before = envfile.sha(self.mgr.read_env()) if full else None
+            before = envfile.sha(self.mgr.read_env()) if not p.get("dry_run") else None
         except ListMgrError:
             before = None
         try:
@@ -289,7 +306,7 @@ class ManageWorker:
                 on_log,
                 dry_run=bool(p.get("dry_run")),
                 force=bool(p.get("force")),
-                only=[str(n) for n in p.get("only", [])],
+                only=only,
             )
         except ListMgrError as exc:
             # ssh gone (LIST_UPDATE_TIMEOUT, network): update_dns.sh ignores SIGHUP and
@@ -303,7 +320,14 @@ class ManageWorker:
             raise ListMgrError(SUDO_HINT)
         if rc == 0 and full:
             # A full run applied every edit; remember which file that was.
-            store.meta_set(self.conn, lm_dirty=None, lm_applied_sha=before)
+            store.meta_set(self.conn, lm_dirty=None, lm_dirty_names=None, lm_applied_sha=before)
+        elif rc == 0 and only and before is not None and store.meta_get(self.conn, "lm_dirty"):
+            # A single-list run installs the whole set, but only re-downloads ``only``. So it
+            # applies every pending edit when each edited list is one it just downloaded
+            # (e.g. a newly added list); an edit to any other list stays pending.
+            recorded = store.meta_get(self.conn, "lm_dirty_names")
+            if recorded is not None and not (self._dirty_names() - set(only)):
+                store.meta_set(self.conn, lm_dirty=None, lm_dirty_names=None, lm_applied_sha=before)
         result = {
             "exit": rc,
             "outcome": last.get("outcome", "failed" if rc else "ok"),
