@@ -34,7 +34,7 @@ async def test_footer_is_one_row_when_wide(make_env) -> None:  # type: ignore[no
     env = make_env()
     env.conn().close()
     app = BlocktopApp(env.cfg)
-    async with app.run_test(size=(200, 40)) as pilot:
+    async with app.run_test(size=(260, 40)) as pilot:
         await pilot.pause()
         assert len({k.region.y for k in await _keys(app)}) == 1
 

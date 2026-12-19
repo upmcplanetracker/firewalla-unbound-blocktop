@@ -96,7 +96,7 @@ Off by default. With `LIST_MANAGE=on` the Lists view can edit `blocklists.env` a
 | `a` / `e` / `d` | Add (`^t` or the button checks the URL first) / edit URL or output / delete (asks) |
 | `J` / `K` | Move down / up. Order decides who is credited for a domain several lists share (`DEDUPE=true`) |
 | `c` | Download the highlighted URL on the Firewalla and say if it is a usable list (nothing is installed) |
-| `u` / `s` | Update all lists / only the highlighted one (the others use their cached copy); `s` also works from the plain Lists view |
+| `u` / `s` | Update all blocklists / only the highlighted one (the others use their cached copy); `s` also works from the plain Lists view |
 | `D` / `F` | Dry run (installs nothing, then shows a preview; `A` applies it) / force |
 | `T` | Schedule: set or remove the automatic update (also from the plain Lists view) |
 | `R` | Reload the file and status from the Firewalla |

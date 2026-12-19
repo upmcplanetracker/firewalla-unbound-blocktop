@@ -301,7 +301,7 @@ class HelpScreen(ModalScreen[None]):
 
   1 2 3 4 5 6  Domains · Clients · TLDs · Health · New · Lists
   t          Blocklist tag on each domain (flat list, g)
-  r          Pull now (stays on this view, refreshes when done;
+  r          Pull latest blocks now (stays on this view, refreshes when done;
              extra presses are ignored until it finishes)
   L          Open the Live window (pulls now and follows)
   /          Filter domains (Esc clears)
@@ -325,7 +325,7 @@ class HelpScreen(ModalScreen[None]):
   space      Enable / disable      a  Add (^t checks the URL)    e  Edit
   d          Delete (asks)         J/K  Move down / up (order = who is
              credited for shared domains)   c  Check the URL downloads
-  u          Update all lists (live progress; Esc detaches, run goes on)
+  u          Update all blocklists (live progress; Esc detaches, run goes on)
   s          Update the highlighted list only (also from the plain Lists view)
   D          Dry run: preview what an update would change; A then applies it
   F  R       Force an update / Reload
@@ -541,7 +541,7 @@ class LiveScreen(Screen[None]):
         Binding("escape", "back", "Back"),
         Binding("f", "follow", "Follow"),
         Binding("slash", "filter", "Filter"),
-        Binding("r", "pull", "Pull now"),
+        Binding("r", "pull", "Pull latest blocks"),
     ]
 
     def __init__(self, reader: Reader) -> None:
@@ -711,8 +711,9 @@ class FilterInput(Input):
 
 
 # Palette commands removed: Screenshot writes an SVG inside the container (in the web UI it
-# opened a blank tab and printed terminal codes over the screen); Quit duplicates `q`.
-_HIDDEN_COMMANDS = frozenset({"Screenshot", "Quit"})
+# opened a blank tab and printed terminal codes over the screen); Quit duplicates `q`;
+# Keys duplicates `^k` in the footer.
+_HIDDEN_COMMANDS = frozenset({"Screenshot", "Quit", "Keys"})
 
 
 class WrapLayout(HorizontalLayout):
@@ -809,15 +810,15 @@ class BlocktopApp(App[None]):
         Binding("escape", "restore", "Back"),
         Binding("ctrl+k", "toggle_keys", "Keys"),
         # ^m would be Enter (terminals send the same byte), so full screen is ^f.
-        Binding("ctrl+f", "toggle_maximize", "Maximize"),
+        Binding("ctrl+f", "toggle_maximize", "Maximize panel"),
         Binding("q", "quit", "Quit"),
-        Binding("r", "pull_now", "Pull now"),
-        Binding("L", "live", "Live"),
+        Binding("r", "pull_now", "Pull latest blocks"),
+        Binding("L", "live", "Live blocks"),
         Binding("slash", "filter", "Filter"),
-        Binding("p", "pause", "Pause"),
-        Binding("x", "expand", "Expand"),
-        Binding("g", "group", "Group"),
-        Binding("e", "export", "Export"),
+        Binding("p", "pause", "Pause refresh"),
+        Binding("x", "expand", "Expand all sites"),
+        Binding("g", "group", "Group by site"),
+        Binding("e", "export", "Export view"),
         Binding("question_mark", "help", "Help"),
         Binding("1", "view('domains')", "Domains", show=False),
         Binding("2", "view('clients')", "Clients", show=False),
@@ -826,27 +827,27 @@ class BlocktopApp(App[None]):
         Binding("5", "view('new')", "New", show=False),
         Binding("6", "view('lists')", "Lists", show=False),
         Binding("t", "tags", "List tags", show=False),
-        Binding("o", "lookup_row", "Look up"),
+        Binding("o", "lookup_row", "Look up domain"),
         Binding("tab", "next_view", "Next view", show=False),
         Binding("escape", "clear_filter", "Clear", show=False),
         # Blocklist management (LIST_MANAGE=on, Lists view). Only the ones that apply now are
         # enabled and shown: see check_action.
-        Binding("m", "lm_mode", "Manage lists"),
+        Binding("m", "lm_mode", "Manage blocklists"),
         Binding("escape", "lm_leave", "Leave manage", show=False),
-        Binding("space", "lm_toggle", "On/off"),
-        Binding("a", "lm_add", "Add"),
-        Binding("e", "lm_edit", "Edit"),
-        Binding("d", "lm_delete", "Delete"),
-        Binding("K", "lm_move(-1)", "Up"),
-        Binding("J", "lm_move(1)", "Down"),
-        Binding("c", "lm_check", "Check URL"),
-        Binding("u", "lm_update", "Update all"),
-        Binding("s", "lm_update_one", "Update selected"),
-        Binding("U", "lm_update_one", "Update selected", show=False),
-        Binding("D", "lm_dry", "Dry run"),
-        Binding("T", "lm_schedule", "Schedule"),
-        Binding("F", "lm_force", "Force"),
-        Binding("R", "lm_reload", "Reload"),
+        Binding("space", "lm_toggle", "Enable / disable list"),
+        Binding("a", "lm_add", "Add list"),
+        Binding("e", "lm_edit", "Edit list"),
+        Binding("d", "lm_delete", "Delete list"),
+        Binding("K", "lm_move(-1)", "Move list up"),
+        Binding("J", "lm_move(1)", "Move list down"),
+        Binding("c", "lm_check", "Check list URL"),
+        Binding("u", "lm_update", "Update all blocklists"),
+        Binding("s", "lm_update_one", "Update selected blocklist"),
+        Binding("U", "lm_update_one", "Update selected blocklist", show=False),
+        Binding("D", "lm_dry", "Preview update (dry run)"),
+        Binding("T", "lm_schedule", "Update schedule"),
+        Binding("F", "lm_force", "Force update all"),
+        Binding("R", "lm_reload", "Reload lists from Firewalla"),
     ]
 
     async def run_action(
