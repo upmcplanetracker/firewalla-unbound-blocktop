@@ -98,6 +98,7 @@ class Config:
     list_dir: str
     list_pattern: str
     list_max_mb: int
+    lists_unlisted_min_pct: int
     # Alerts
     notify_url: str
     notify_kind: str
@@ -440,6 +441,7 @@ def load(env: Mapping[str, str] | None = None, *, require_ssh: bool = True) -> C
         list_dir=e.str_("LIST_DIR", DEFAULT_LIST_DIR, _SAFE_REMOTE_PATH).rstrip("/"),
         list_pattern=e.str_("LIST_PATTERN", "*.conf", _SAFE_GLOB),
         list_max_mb=e.int_("LIST_MAX_MB", 256, 1, 2048),
+        lists_unlisted_min_pct=e.int_("LISTS_UNLISTED_MIN_PCT", 1, 0, 100),
         notify_url=e.str_("NOTIFY_URL", "", _SAFE_URL).rstrip("/"),
         notify_kind=e.str_("NOTIFY_KIND", "ntfy", choices=("ntfy", "webhook")),
         notify_token=e.str_("NOTIFY_TOKEN", "", _SAFE_TOKEN),

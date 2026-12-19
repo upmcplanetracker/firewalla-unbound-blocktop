@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 
-from textual.widgets import Input
+from textual.widgets import Footer, Input
 
 from blocktop import listmgr, manage, store
 from blocktop.remote import Remote, local_prefix
@@ -306,3 +306,25 @@ async def test_apply_is_not_offered_for_a_real_run(fake_lists) -> None:  # type:
         assert (
             _conn.execute("SELECT COUNT(*) FROM manage_jobs WHERE kind='update'").fetchone()[0] == 1
         )
+
+
+async def test_footer_is_not_rebuilt_while_an_update_runs(fake_lists, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    """A footer rebuild drops the lit toggles (Group, Pause) until the next tick: flashing."""
+    env, _ = fake_lists()
+    w, _conn = worker(env)
+    w.snapshot()
+    rebuilds: list[int] = []
+    real = Footer.recompose
+
+    async def counting(self) -> None:  # type: ignore[no-untyped-def]
+        rebuilds.append(1)
+        await real(self)
+
+    monkeypatch.setattr(Footer, "recompose", counting)
+    app = BlocktopApp(env.cfg)
+    async with app.run_test(size=(180, 40)) as pilot:
+        await pilot.press("6", "g", "m", "s")  # a single-list update that stays queued
+        await pilot.pause(1.5)
+        rebuilds.clear()
+        await pilot.pause(3)
+        assert isinstance(app.screen, RunScreen) and not rebuilds

@@ -70,7 +70,7 @@ Every block line names the local-zone that matched (`rlcdn.com.` for `id.rlcdn.c
 
 **Allowing with the drill-down's allow file:** `update_dns.sh` never touches `00-blocktop-allow.conf` (it only replaces files it generated), so allows survive updates. Don't allow a name that is the first entry of one of its list files: its config test probes that name and aborts the update if it isn't blocked.
 
-`(unlisted)`: blocks whose zone is in no indexed file, e.g. zones added by hand elsewhere, a list deleted before blocktop indexed it, or `LISTS_ENABLED=false`.
+`(unlisted)`: blocks whose zone is in no indexed file, e.g. zones added by hand elsewhere, a list deleted before blocktop indexed it, or `LISTS_ENABLED=false`. A common cause is a list that was installed and removed again between two pulls (for example turned on and off while trying it): its few blocks can never be matched. The Lists view hides the row while it is under `LISTS_UNLISTED_MIN_PCT` (1%) of every window, and the blocks age out after `DAYS_KEEP_DATA`.
 
 ## Where you see it
 
@@ -133,6 +133,7 @@ Attribution (reading the list files):
 | `LIST_DIR` | `/home/pi/.firewalla/config/unbound_local` | Where the list files are (update_dns.sh's `UNBOUND_LOCAL_DIR`) |
 | `LIST_PATTERN` | `*.conf` | `find -name` pattern |
 | `LIST_MAX_MB` | `256` | Skip larger files (reported in Health) |
+| `LISTS_UNLISTED_MIN_PCT` | `1` | Show the `(unlisted)` row only when it is at least this % of a window (0 = always) |
 
 Cost: about 75 MB of database per million zones, and a few seconds to re-index when a list file changes.
 
