@@ -876,6 +876,7 @@ class BlocktopApp(App[None]):
         self.lm_mode = False  # Lists view shows the blocklists.env table with edit keys
         self._lm_jobs: dict[int, tuple[str, str]] = {}  # queued job id -> (label, op)
         self._lm_timer: Timer | None = None
+        self._lm_select_new: str | None = None  # a just-added list: the cursor moves to it
         self.reader = Reader(cfg)
         self.view = "domains"
         self._bt_width = 0  # from the last Resize event; ``self.size`` lags behind it
@@ -1687,6 +1688,7 @@ class BlocktopApp(App[None]):
 
         def done(fields: dict[str, str] | None) -> None:
             if fields:
+                self._lm_select_new = fields.get("name") or None
                 self._lm_edit_job({"op": "add", **fields})
 
         self.push_screen(lm.EditScreen(self.reader), done)
@@ -1866,6 +1868,13 @@ class BlocktopApp(App[None]):
         if table.row_count and cursor_key:
             with contextlib.suppress(Exception):
                 table.move_cursor(row=table.get_row_index(cursor_key))
+        new_key = f"lm:{self._lm_select_new}" if self._lm_select_new else ""
+        if new_key and any(k == new_key for k, _ in rows):
+            # Highlight the list that was just added, so `s` right after `a` updates it
+            # rather than whichever row the cursor was on.
+            self._lm_select_new = None
+            with contextlib.suppress(Exception):
+                table.move_cursor(row=table.get_row_index(new_key))
 
     def action_export(self) -> None:
         """Write the current view to CSV and JSON under the exports dir (rate-limited)."""
