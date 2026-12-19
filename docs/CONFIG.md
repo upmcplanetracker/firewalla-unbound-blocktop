@@ -101,8 +101,8 @@ Which device each block came from. Off by default. Unbound only sees Firewalla's
 | Variable | Default | Notes |
 |---|---|---|
 | `CLIENTS` | `off` | `on` reads the ACL log and stores per-device block counts (see Privacy below) |
-| `CLIENT_PULL_MINUTES` | `10` | 1–20. How often the ACL log is read between Unbound pulls; it is also read right before every pull. Firewalla rotates it about every 10 minutes and keeps roughly 50 minutes uncompressed, so longer is refused |
-| `ACL_LOG` | `/alog/dnsmasq-acl.log` | The ACL log on the Firewalla (`.1` next to it is read after a rotation) |
+| `CLIENT_PULL_MINUTES` | `10` | 1–20. How often the ACL log is read between Unbound pulls; it is also read right before every pull. Firewalla rotates it by size (about 270 KB, every 15 to 30 minutes normally, much faster during a burst of queries), so a shorter interval narrows the window in which a burst can rotate lines away unread |
+| `ACL_LOG` | `/alog/dnsmasq-acl.log` | The ACL log on the Firewalla (`.1` next to it is read after a rotation; the gzipped `.N.gz` files are read only to close a gap) |
 | `CLIENT_NAMES` | (none) | `mac=name` entries, separated by commas or newlines; `#` lines are comments. MACs are case-insensitive, `:` or `-`. Names: 1–32 of `A-Z a-z 0-9 space . _ ' ( ) -`. A bad or duplicate entry stops startup with its entry number (never its value). `CLIENT_NAMES_FILE` reads them from a file. Always wins over Firewalla's names |
 | `CLIENT_NAMES_FIREWALLA` | `on` | Read device names from Firewalla's own device list (Redis `host:mac:<MAC>`, read-only `HMGET`) with every client-log read, so a rename in the Firewalla app shows up within `CLIENT_PULL_MINUTES`. A failure shows in Health and never fails the pull |
 | `CLIENT_NETWORKS` | (none) | `label=cidr` entries, e.g. `LAN=192.168.1.0/24,IoT=192.168.20.0/24,VPN=10.89.5.0/24`. Labels each client by its newest IP; the first match wins |
@@ -114,7 +114,7 @@ What the Clients view shows:
 - **several clients**: two or more devices asked for the same name in the same second (a device one second off no longer counts when another asked in that exact second).
 - **this Firewalla**: the Firewalla's own lookups. dnsmasq logs them without a MAC (`ff:ff:ff:ff:ff:ff`); blocktop recognises its addresses (`ip -o addr show`, read-only).
 - **An IP instead of a name**: dnsmasq logged the query without a MAC (often a phone's temporary IPv6 address). blocktop first asks Firewalla's device list which device has that address (`CLIENT_NAMES_FIREWALLA=on`) and shows that device; only if Firewalla doesn't know it either is the bare address shown. Name the network with `CLIENT_NETWORKS`.
-- **unknown client**: no ACL line matched. Usually a gap: the lines were rotated away before blocktop read them (Health counts gaps). Firewalla rotates the ACL log by copying it to `.1` and emptying it in place; blocktop reads the rest from `.1` (before v1.2.5 those lines were lost, which made many blocks unknown). It can also mean the ACL log could not be read.
+- **unknown client**: no ACL line matched. Usually a gap: the lines were rotated away before blocktop read them (Health counts gaps). Firewalla rotates the ACL log by copying it to `.1` and emptying it in place; blocktop reads the rest from `.1` (before v1.2.5 those lines were lost, which made many blocks unknown). A burst of queries can rotate the file more than once between two reads; blocktop then reads the lines back from the gzipped `.2.gz`, `.3.gz`, … files (`zcat`, read-only) if they reach back to its last read, and only counts a gap when they do not. A lower `CLIENT_PULL_MINUTES` makes that rarer. It can also mean the ACL log could not be read.
 - **before client tracking**: blocks from before the first ACL line blocktop read.
 - An IP: a device that queried Unbound directly, not through dnsmasq.
 
