@@ -136,4 +136,4 @@ Done: v1 (§12/§14), v1.1 (§15), v1.2 (§16). Current: plan.md §18. Branch: `
 - [x] pull: fsync heal/mirror dir, heal missing/short mirror, `.heal` cleanup
 - [x] manage: post-run steps on timeout, pending job_finish
 - [x] tests, ruff/mypy, docs
-- [ ] PRs → `main` (both repos)
+- [x] PRs → `main` (#55 here, firewalla-huge-blocklists#33)
