@@ -182,6 +182,7 @@ Conditions: `stale`, `breaker` (circuit breaker open), `rotation` (checksum mism
 | `UI_REFRESH_SECONDS` | `5` | The UI only reads the database; it never contacts the Firewalla |
 | `WEB_ENABLED` | `false` | Serve the TUI over HTTP (textual-serve) |
 | `WEB_BIND` | `localhost:8080` | `host:port`. `*` = all interfaces on IPv4 **and** IPv6 (one socket per family), `localhost` = `127.0.0.1` + `::1`, or a single IPv4/IPv6 literal. In a container use `*:8080` and limit exposure with `PublishPort` / `ports` (publish `127.0.0.1` and `[::1]`). A family the container can't bind (IPv6 off) is skipped with a warning; a single explicit address that fails stops startup. No built-in login: put an authenticating reverse proxy in front if you expose it |
+| `METRICS_ENABLED` | follows `API_ENABLED` | With `WEB_ENABLED=true`, also serve Prometheus `GET /metrics` on the web port (same exposure, no login). See [Prometheus metrics](#prometheus-metrics) |
 | `API_ENABLED` | `true` | With `WEB_ENABLED=true`, also serve `GET /api/summary` on the web port (same exposure, no login). See [JSON API](#json-api) |
 | `WEB_PUBLIC_URL` | _(empty)_ | Only for a fixed external URL (e.g. `https://blocktop.example` behind a TLS proxy). Normally unset: the page builds its websocket URL from the address the browser used (`X-Forwarded-Proto` honoured) |
 | `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING` or `ERROR` |
@@ -242,6 +243,56 @@ gethomepage `customapi` example:
         - { field: block_pct_24h, label: Blocked, format: percent }
         - { field: new_domains, label: New, format: number }
 ```
+
+## Prometheus metrics
+
+`GET /metrics` on the web port (`METRICS_ENABLED`, default follows `API_ENABLED`; needs `WEB_ENABLED=true`). Aggregates only: no domains, clients or addresses, and the only labels are `window` and list names, so the series count is bounded by your number of lists. The body is cached for 15 s, so scraping more often costs nothing extra. Like the JSON API it has no login; keep the port on the LAN or behind your authenticating proxy.
+
+```yaml
+scrape_configs:
+  - job_name: blocktop
+    scrape_interval: 30s
+    static_configs:
+      - targets: ["pihole1.lan:8083"]
+```
+
+| Metric | Meaning |
+|---|---|
+| `blocktop_blocks{window}` | Blocked queries in the window (`1h`, `24h`, `7d`, `30d`; windows hidden by `DAYS_KEEP_DATA` are left out) |
+| `blocktop_block_ratio{window}` | Blocked share of all Unbound queries (0 to 1) |
+| `blocktop_list_blocks{window,list}` | Blocks credited to a list (`(unlisted)` is a list name here too) |
+| `blocktop_list_zones{list}`, `blocktop_list_updated_timestamp_seconds{list}` | Size and file time of each list |
+| `blocktop_duplicate_zones` | Zones in more than one list |
+| `blocktop_queries_per_minute`, `blocktop_cache_hit_ratio` | Unbound query stats |
+| `blocktop_pull_stale`, `blocktop_pull_failures`, `blocktop_pull_last_success_timestamp_seconds`, `blocktop_pull_last_attempt_timestamp_seconds`, `blocktop_newest_event_timestamp_seconds` | Daemon freshness |
+| `blocktop_lists_last_run_ok`, `blocktop_lists_last_run_timestamp_seconds`, `blocktop_lists_running`, `blocktop_lists_pending_install`, `blocktop_lists_rolled_back`, `blocktop_lists_env_errors`, `blocktop_lists_schedule_enabled`, `blocktop_lists_edits_pending` | `update_dns.sh` state (from the daemon's last status snapshot; missing until list management has read it) |
+| `blocktop_up`, `blocktop_build_info{version}` | Database readable; version |
+
+Example alerts:
+
+```yaml
+groups:
+  - name: blocktop
+    rules:
+      - alert: BlocktopPullStale
+        expr: blocktop_pull_stale == 1
+        for: 10m
+        annotations: { summary: "blocktop has not pulled from the Firewalla recently" }
+      - alert: BlocklistUpdateFailing
+        expr: blocktop_lists_last_run_ok == 0
+        for: 5m
+        annotations: { summary: "update_dns.sh's last run did not succeed" }
+      - alert: BlocklistFilesOld
+        expr: time() - blocktop_list_updated_timestamp_seconds > 3 * 86400
+        for: 1h
+        annotations: { summary: "list {{ $labels.list }} has not changed in 3 days" }
+      - alert: BlocktopBlockingDropped
+        expr: blocktop_blocks{window="1h"} == 0 and blocktop_queries_per_minute > 1
+        for: 30m
+        annotations: { summary: "queries are flowing but nothing has been blocked for 30 minutes" }
+```
+
+`BlocklistFilesOld` fires for lists the source has not changed, since a file's time is when it last changed; raise the threshold for slow sources.
 
 ## Startup summary
 

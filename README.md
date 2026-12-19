@@ -38,7 +38,7 @@ Rootless Podman: use [`blocktop.container`](blocktop.container) (install steps a
 
 No container: [run it from a Python venv](docs/CONFIG.md#running-without-a-container) (`blocktop daemon` plus `blocktop`).
 
-Optional browser UI (no login, so LAN or proxy only): set `WEB_ENABLED=true` and `WEB_BIND=*:8080`, then publish the port. See [Web UI](docs/CONFIG.md#web-ui-on-your-lan).
+Optional browser UI (no login, so LAN or proxy only): set `WEB_ENABLED=true` and `WEB_BIND=*:8080`, then publish the port. See [Web UI](docs/CONFIG.md#web-ui-on-your-lan). It also serves a [JSON API](docs/CONFIG.md#json-api) and [Prometheus metrics](docs/CONFIG.md#prometheus-metrics).
 
 ## Docs
 

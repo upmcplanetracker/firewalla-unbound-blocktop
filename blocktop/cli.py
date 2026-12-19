@@ -188,6 +188,10 @@ def _web() -> int:
                 from blocktop.api import add_routes  # noqa: PLC0415
 
                 add_routes(app, cfg)
+            if cfg.metrics_enabled:
+                from blocktop import metrics  # noqa: PLC0415
+
+                metrics.add_routes(app, cfg)
             return app
 
         async def handle_index(self, request):  # type: ignore[no-untyped-def]

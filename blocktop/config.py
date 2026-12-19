@@ -129,6 +129,7 @@ class Config:
     web_port: int
     web_public_url: str
     api_enabled: bool
+    metrics_enabled: bool
     lookup_url: str
     # Clients (dnsmasq ACL log)
     clients_enabled: bool = False
@@ -464,7 +465,8 @@ def load(env: Mapping[str, str] | None = None, *, require_ssh: bool = True) -> C
         web_hosts=web_hosts,
         web_port=web_port,
         web_public_url=e.str_("WEB_PUBLIC_URL", "", _SAFE_URL).rstrip("/"),
-        api_enabled=e.bool_("API_ENABLED", True),
+        api_enabled=(api := e.bool_("API_ENABLED", True)),
+        metrics_enabled=e.bool_("METRICS_ENABLED", api),
         lookup_url=_lookup(e),
         clients_enabled=e.bool_("CLIENTS", False),
         client_names_firewalla=e.bool_("CLIENT_NAMES_FIREWALLA", True),
