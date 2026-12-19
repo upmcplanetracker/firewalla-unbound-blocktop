@@ -22,6 +22,38 @@ All values are checked at startup. Bad config stops the container with exit code
 | `SOURCE_NAME` | `firewalla` | Label stored with every hit (for a future multi-Firewalla setup) |
 | `SSH_CONNECT_TIMEOUT` | `10` | Seconds |
 
+## Running without a container
+
+Needs Python 3.13+ and the OpenSSH client (`ssh`) on the host. Tested with a plain venv.
+
+```bash
+git clone https://github.com/upmcplanetracker/firewalla-unbound-blocktop && cd firewalla-unbound-blocktop
+python3 -m venv .venv && . .venv/bin/activate
+pip install --require-hashes -r requirements.txt   # pinned, hash-checked dependencies
+pip install --no-deps .                            # installs the `blocktop` command
+cp .env.example .env
+```
+
+Edit `.env`: set `FW_HOST` and `TZ`, and replace the container paths with real ones, for example:
+
+```bash
+FW_SSH_KEY=/home/you/.ssh/firewalla_blocktop
+FW_KNOWN_HOSTS=/home/you/.ssh/known_hosts
+LOG_DIR=/home/you/blocktop/logs
+DB_PATH=/home/you/blocktop/db/blocktop.db
+```
+
+blocktop reads only environment variables (there is no `.env` loader), so load the file in every shell that runs it:
+
+```bash
+set -a; . ./.env; set +a
+blocktop check-config      # prints "configuration OK" or what is wrong
+blocktop daemon            # terminal 1: pulls and ingests (Ctrl+C stops it)
+blocktop                   # terminal 2: the TUI (same env loaded)
+```
+
+`python -m blocktop <command>` does the same as `blocktop <command>`. `blocktop supervise` runs the daemon and, with `WEB_ENABLED=true`, the web UI together and restarts them if they crash; that is what the container runs. Use it instead of `blocktop daemon` when you want the browser UI too. The TUI only reads the database, so it works while the daemon runs elsewhere on the same files. The SSH key and known-hosts file are set up as in the [Quick start](../README.md#quick-start); `chmod 600` the key (ssh refuses one that others can read). Sourcing `.env` is shell syntax, so put values that contain spaces in quotes.
+
 ## Pulling
 
 | Variable | Default | Notes |
