@@ -106,7 +106,7 @@ def status_line(
         label = LABELS.get(phase, phase) or "queued"
         t.append(f"\n ⟳ list update: {label} (u to watch)", style="bold cyan")
     elif dirty:
-        msg = "\n ⚠ edits saved but not applied: press u to update all lists, U for one"
+        msg = "\n ⚠ edits saved but not applied: press u to update all lists (s: one list)"
         t.append(msg, style="bold yellow")
     if snap.error:
         t.append(f"\n {snap.error}", style="yellow")
@@ -579,6 +579,7 @@ class RunScreen(Screen["dict[str, object] | None"]):
         super().__init__()
         self.reader, self.job_id, self.typical = reader, job_id, typical
         self.params = params or {}
+        self._apply_ready = False
         self.model = RunModel()
         self.model.expect(names)
         self._last = 0
@@ -661,7 +662,11 @@ class RunScreen(Screen["dict[str, object] | None"]):
         self.query_one("#run-stall", Static).update(self._stall_text(stall, job))
         self.query_one("#run-result", Static).update(self._result_text(job))
         self.query_one("#run-preview", Static).update(preview_text(m) if self._dry_done() else "")
-        self.refresh_bindings()
+        if (apply_ready := self._dry_done()) != self._apply_ready:
+            # Only when it changes: a footer rebuild drops the lit toggles (Group, Pause)
+            # until the next header tick, so doing it on every poll made them flash.
+            self._apply_ready = apply_ready
+            self.refresh_bindings()
 
     def _fill_lists(self, now: int) -> None:
         table = self.query_one("#run-lists", DataTable)

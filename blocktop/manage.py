@@ -206,10 +206,17 @@ class ManageWorker:
         new = apply_op(text, p)
         if new == text:
             return True, {"changed": False, "message": "nothing to change"}
+        applied = store.meta_get(self.conn, "lm_applied_sha")
+        if applied is None and not store.meta_get(self.conn, "lm_dirty"):
+            applied = envfile.sha(text)  # nothing pending now, so this file is what is live
+            store.meta_set(self.conn, lm_applied_sha=applied)
         res = self.mgr.apply_env(envfile.sha(text), new)
         self.snapshot()
         if res.ok:
-            store.meta_set(self.conn, lm_dirty=int(self.clock()))  # edited, not yet applied
+            # Pending only if the file now differs from what the last full update used: an
+            # edit and its undo (on, off) leave nothing to apply.
+            same = applied is not None and envfile.sha(new) == applied
+            store.meta_set(self.conn, lm_dirty=None if same else int(self.clock()))
         out: dict[str, Any] = {
             "changed": res.ok,
             "message": res.message,
@@ -248,6 +255,11 @@ class ManageWorker:
                 logged += 1
                 self._event(job.id, "log", line[:500])
 
+        full = not p.get("dry_run") and not p.get("only")
+        try:
+            before = envfile.sha(self.mgr.read_env()) if full else None
+        except ListMgrError:
+            before = None
         rc, err = self.mgr.run_update(
             on_event,
             on_log,
@@ -260,8 +272,9 @@ class ManageWorker:
         self.snapshot()
         if rc not in (0, 2) and "password is required" in err:
             raise ListMgrError(SUDO_HINT)
-        if rc == 0 and not p.get("dry_run") and not p.get("only"):
-            store.meta_set(self.conn, lm_dirty=None)  # a full run applied every edit
+        if rc == 0 and full:
+            # A full run applied every edit; remember which file that was.
+            store.meta_set(self.conn, lm_dirty=None, lm_applied_sha=before)
         result = {
             "exit": rc,
             "outcome": last.get("outcome", "failed" if rc else "ok"),

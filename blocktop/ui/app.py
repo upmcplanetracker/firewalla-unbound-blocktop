@@ -38,7 +38,7 @@ from blocktop.allow import allow_commands
 from blocktop.config import Config
 from blocktop.lookup import lookup_chain, lookup_url
 from blocktop.runmodel import LABELS as PHASE_LABELS
-from blocktop.store import UNLISTED, ListFileRow, QueryStats
+from blocktop.store import UNLISTED, ListCount, ListFileRow, QueryStats
 from blocktop.ui import lm
 from blocktop.ui.data import (
     STATUS_STYLE,
@@ -1273,7 +1273,7 @@ class BlocktopApp(App[None]):
         ref = "24h" if "24h" in per_window else wins[0].key
         meta = {r.file: r for r in self.reader.lists_all()}
         files = [r.file for r in meta.values()]
-        if any("" in v for v in per_window.values()):
+        if self._bt_show_unlisted(per_window, totals):
             files.append("")
         self.query_one("#lists-summary", Static).update(self._bt_lists_summary(meta, st, now))
         cursor_key = self._bt_cursor_key(table)
@@ -1299,6 +1299,21 @@ class BlocktopApp(App[None]):
         if table.row_count and cursor_key:
             with contextlib.suppress(Exception):
                 table.move_cursor(row=table.get_row_index(cursor_key))
+
+    def _bt_show_unlisted(
+        self, per_window: Mapping[str, Mapping[str, ListCount]], totals: Mapping[str, int]
+    ) -> bool:
+        """The ``(unlisted)`` row appears only if it is at least ``LISTS_UNLISTED_MIN_PCT`` % of
+        a window's blocks (0 = whenever it has any). A handful of blocks from a list that was
+        installed and removed between two pulls is noise, not something to look at."""
+        floor = self.cfg.lists_unlisted_min_pct
+        for key, counts in per_window.items():
+            c = counts.get("")
+            if c is None or not c.blocks:
+                continue
+            if floor == 0 or (totals[key] and 100.0 * c.blocks / totals[key] >= floor):
+                return True
+        return False
 
     def _bt_refresh_new(self) -> None:
         cfg, now = self.cfg, self.reader.now()

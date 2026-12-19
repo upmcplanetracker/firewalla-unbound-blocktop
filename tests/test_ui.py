@@ -7,6 +7,7 @@ import shutil
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from rich.text import Text
@@ -14,6 +15,7 @@ from textual.widgets import DataTable
 
 from blocktop import store
 from blocktop.daemon import Daemon
+from blocktop.store import ListCount
 from blocktop.ui.app import BlocktopApp, LiveScreen, header_text, join_parts, view_bar
 from blocktop.ui.data import Cooldown, Reader, bar, collapse, wrap
 from tests.conftest import SAMPLE, block_line
@@ -430,3 +432,25 @@ def test_join_parts_fits_width() -> None:
     parts = [Text("a" * 10), Text("b" * 10), Text("c" * 10)]
     assert join_parts(parts).plain == "aaaaaaaaaa  │ bbbbbbbbbb  │ cccccccccc"
     assert join_parts(parts, 28).plain == "aaaaaaaaaa  │ bbbbbbbbbb\n cccccccccc"
+
+
+def test_unlisted_row_hidden_while_tiny() -> None:
+    show = BlocktopApp._bt_show_unlisted
+
+    def counts(unlisted: int, listed: int) -> dict:
+        return {
+            "24h": {
+                "": ListCount("", "(unlisted)", False, unlisted, 1, 0),
+                "a.conf": ListCount("a.conf", "a", False, listed, 1, 0),
+            }
+        }
+
+    def app(pct: int):
+        return SimpleNamespace(cfg=SimpleNamespace(lists_unlisted_min_pct=pct))
+
+    big = counts(12, 19_868)
+    totals = {"24h": 19_880}
+    assert not show(app(1), big, totals)
+    assert show(app(0), big, totals)  # 0 = always
+    assert show(app(1), counts(500, 19_380), totals)
+    assert not show(app(0), {"24h": {}}, {"24h": 0})  # nothing unlisted: nothing to show

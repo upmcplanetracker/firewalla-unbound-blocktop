@@ -329,3 +329,54 @@ def test_allow_and_schedule_jobs_are_gated_for_the_web(fake_lists) -> None:  # t
         w.step()
         assert "LIST_MANAGE_WEB" in result(conn, jid)[1]["error"]
     assert not fake.calls()
+
+
+def _toggle(w, conn, enabled: bool) -> None:  # type: ignore[no-untyped-def]
+    enqueue(conn, "edit", {"op": "toggle", "name": "oisd_big", "enabled": enabled})
+    w.step()
+
+
+def test_edit_and_its_undo_leave_nothing_pending(fake_lists) -> None:  # type: ignore[no-untyped-def]
+    env, _ = fake_lists()
+    w, conn = worker(env)
+    enqueue(conn, "update")
+    w.step()  # a full update: the live file is now known
+    _toggle(w, conn, False)
+    assert store.meta_get(conn, "lm_dirty")
+    _toggle(w, conn, True)
+    assert not store.meta_get(conn, "lm_dirty")  # back to what was applied
+
+
+def test_single_list_update_does_not_clear_pending_edits(fake_lists) -> None:  # type: ignore[no-untyped-def]
+    env, _ = fake_lists()
+    w, conn = worker(env)
+    enqueue(conn, "update")
+    w.step()
+    _toggle(w, conn, False)
+    enqueue(conn, "update", {"only": ["hagezi_pro"]})
+    w.step()
+    assert store.meta_get(conn, "lm_dirty")
+    enqueue(conn, "update")
+    w.step()
+    assert not store.meta_get(conn, "lm_dirty")
+
+
+def test_first_edit_when_clean_records_the_baseline(fake_lists) -> None:  # type: ignore[no-untyped-def]
+    env, _ = fake_lists()
+    w, conn = worker(env)  # no update has run since install: nothing pending, no baseline
+    _toggle(w, conn, False)
+    assert store.meta_get(conn, "lm_dirty")
+    _toggle(w, conn, True)
+    assert not store.meta_get(conn, "lm_dirty")
+
+
+def test_pending_from_before_the_baseline_stays_until_a_full_update(fake_lists) -> None:  # type: ignore[no-untyped-def]
+    env, _ = fake_lists()
+    w, conn = worker(env)
+    store.meta_set(conn, lm_dirty=1)  # left by an older version: baseline unknown
+    _toggle(w, conn, False)
+    _toggle(w, conn, True)
+    assert store.meta_get(conn, "lm_dirty")
+    enqueue(conn, "update")
+    w.step()
+    assert not store.meta_get(conn, "lm_dirty")
