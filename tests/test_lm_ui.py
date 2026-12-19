@@ -328,3 +328,24 @@ async def test_footer_is_not_rebuilt_while_an_update_runs(fake_lists, monkeypatc
         rebuilds.clear()
         await pilot.pause(3)
         assert isinstance(app.screen, RunScreen) and not rebuilds
+
+
+async def test_s_after_add_updates_the_highlighted_new_list(fake_lists) -> None:  # type: ignore[no-untyped-def]
+    """Add a list, highlight it, press s: --only must name that list (not the first row)."""
+    env, fake = fake_lists()
+    w, conn = worker(env)
+    w.snapshot()
+    app = BlocktopApp(env.cfg)
+    async with app.run_test(size=(180, 40)) as pilot:
+        await pilot.press("6", "m")
+        await pilot.pause()
+        app._lm_edit_job({"op": "add", "name": "hagezi_dyndns", "url": "https://example.com/d.txt"})
+        await settle(pilot, w)
+        table = app.query_one("#lm-table")
+        table.move_cursor(row=table.get_row_index("lm:hagezi_dyndns"))
+        await settle(pilot, w, 3)  # a few refresh ticks with the cursor parked there
+        assert app._bt_cursor_key(table) == "lm:hagezi_dyndns"
+        await pilot.press("s")
+        await pilot.pause()
+        await settle(pilot, w)
+        assert any("--only hagezi_dyndns " in c for c in fake.calls()), fake.calls()
