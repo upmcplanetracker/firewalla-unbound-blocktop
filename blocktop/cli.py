@@ -39,9 +39,19 @@ new MutationObserver((_, observer) => {
 """
 
 
+# textual-serve sizes the terminal to ``100vh``, which on a phone is the page height with the
+# browser's address bar hidden, so the footer lands below the visible screen. ``dvh`` is the
+# height actually visible (browsers without it keep ``100vh``).
+_VIEWPORT_STYLE = """<style>
+html, body { height: 100%; overflow: hidden; }
+.textual-terminal { height: 100vh !important; height: 100dvh !important; }
+</style>
+"""
+
+
 def _with_focus_script(html: str) -> str:
-    """Add the autofocus script to the web UI's index page."""
-    return html.replace("</body>", f"{_FOCUS_SCRIPT}</body>", 1)
+    """Add the autofocus script and the mobile-height fix to the web UI's index page."""
+    return html.replace("</body>", f"{_VIEWPORT_STYLE}{_FOCUS_SCRIPT}</body>", 1)
 
 
 class _ZoneFormatter(logging.Formatter):
