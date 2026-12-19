@@ -1,25 +1,28 @@
 """External-boundary failures: interrupted runs, failed commits, odd clocks, odd replies.
 
 Each test reproduces one way an unexpected input, partial write or interrupted run used to
-lose data silently, crash the daemon or repeat work on retry (plan.md §32).
+lose data silently, crash the daemon or repeat work on retry (plan.md §32, §37).
 """
 
 from __future__ import annotations
 
+import dataclasses
 import http.client
+import json
 import logging
 import os
 import shutil
 import sqlite3
+import stat
 import threading
 from collections import namedtuple
 from pathlib import Path
 
 import pytest
 
-from blocktop import acl, alerts, clients, config, lists, store
+from blocktop import acl, alerts, allow, clients, config, envfile, listmgr, lists, manage, store
 from blocktop.daemon import WATCHDOG_TIMEOUTS, Daemon, Watchdog
-from blocktop.pull import MAX_CLOCK_SKEW_SECONDS, DiskLowError
+from blocktop.pull import MAX_CLOCK_SKEW_SECONDS, DiskLowError, reconcile_mirrors
 from blocktop.remote import Remote, RemoteError, local_prefix
 from tests.conftest import SAMPLE, T0, acl_line, block_line
 
@@ -528,3 +531,246 @@ def test_exact_second_beats_a_neighbour(make_env) -> None:  # type: ignore[no-un
     conn = env.conn()
     env.puller(conn).pull()
     assert dict(store.top_clients(conn, 0, 10)) == {MAC1: 1}  # was "several clients"
+
+
+# =============================================== §37: round 2 (list management, allow)
+
+# ------------------------------------------------------------ failed COMMIT
+
+
+def test_failed_commit_does_not_leave_the_transaction_open(make_env) -> None:  # type: ignore[no-untyped-def]
+    env = make_env()
+    conn = env.conn()
+    # A deferred foreign key fails at COMMIT, the way SQLITE_FULL or an I/O error can.
+    conn.execute("CREATE TABLE p(id INTEGER PRIMARY KEY)")
+    conn.execute("CREATE TABLE c(pid INTEGER REFERENCES p(id) DEFERRABLE INITIALLY DEFERRED)")
+    with pytest.raises(sqlite3.IntegrityError), store.transaction(conn):
+        conn.execute("INSERT INTO c VALUES (42)")
+    assert not conn.in_transaction
+    store.meta_set(conn, after="written")  # autocommit again, not inside a dead transaction
+    with store.transaction(conn):  # and a new transaction can start
+        store.meta_set(conn, again="yes")
+    other = env.conn()
+    assert store.meta_get(other, "after") == "written" and store.meta_get(other, "again") == "yes"
+
+
+# ------------------------------------------------- maintenance must not stop pulls
+
+
+def test_failed_vacuum_does_not_block_the_pull(make_env, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    env = make_env(PULL_STARTUP_DELAY="0")
+    env.append(block_line(T0, "a.example"))
+    d, conn = _daemon(env)
+    calls = {"n": 0}
+
+    def full() -> None:
+        calls["n"] += 1
+        raise sqlite3.OperationalError("database or disk is full")
+
+    monkeypatch.setattr(store, "vacuum", lambda _conn: full())
+    d.tick()
+    assert total(conn) == 1  # the pull ran in the same tick
+    d.tick()
+    assert calls["n"] == 1  # not retried on every tick ...
+    env.clock.now += 3601
+    d.tick()
+    assert calls["n"] == 2  # ... but after an hour
+
+
+def test_failing_alert_check_does_not_block_the_pull(make_env, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    env = make_env(PULL_STARTUP_DELAY="0")
+    env.append(block_line(T0, "a.example"))
+    conn = env.conn()
+    d = Daemon(env.cfg, conn, env.puller(conn), clock=env.clock, sender=lambda _a, _r: None)
+    d.next_alert_check = 0
+
+    def broken(*_a, **_k):  # type: ignore[no-untyped-def]
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(alerts, "check", broken)
+    d.tick()
+    assert total(conn) == 1
+
+
+def test_pull_cut_off_by_a_restart_is_closed(make_env) -> None:  # type: ignore[no-untyped-def]
+    conn = make_env().conn()
+    store.pull_start(conn, "scheduled", T0)
+    assert store.pulls_interrupted(conn, T0 + 5) == 1
+    finished, ok, err = conn.execute("SELECT finished, ok, err FROM pulls").fetchone()
+    assert finished == T0 + 5 and ok == 0 and "restart" in err
+
+
+# --------------------------------------------------------- blocklists.env writes
+
+
+def _mgr(env, clock=lambda: 1_800_000_000):  # type: ignore[no-untyped-def]
+    return listmgr.ListManager(env.cfg, Remote(env.cfg, local_prefix()), clock=clock)
+
+
+def test_truncated_stage_is_never_installed(fake_lists, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    """A candidate cut short at a line boundary still validates; update_dns.sh would then
+    delete the list files of every line missing from it."""
+    env, fake = fake_lists()
+    mgr = _mgr(env)
+    before = fake.env_file.read_text()
+    new = before + "extra|https://example.com/extra.txt|extra.conf\n"
+    real = Remote.run_rc
+
+    def cut(self, cmd, data=None, timeout=None):  # type: ignore[no-untyped-def]
+        if data and cmd.startswith("umask 077; cat >"):
+            data = data[: data.index(b"\n") + 1]  # only the first line arrives
+        return real(self, cmd, data=data, timeout=timeout)
+
+    monkeypatch.setattr(Remote, "run_rc", cut)
+    res = mgr.apply_env(envfile.sha(before), new)
+    assert not res.ok and "incomplete" in res.message
+    assert fake.env_file.read_text() == before
+    assert not list(fake.env_file.parent.glob("blocklists.env.new.*"))
+
+
+def test_two_edits_in_one_second_keep_both_backups(fake_lists) -> None:  # type: ignore[no-untyped-def]
+    env, fake = fake_lists()
+    mgr = _mgr(env)  # frozen clock: both swaps in the same second
+    first = fake.env_file.read_text()
+    second = first + "# one\n"
+    r1 = mgr.apply_env(envfile.sha(first), second)
+    r2 = mgr.apply_env(envfile.sha(second), second + "# two\n")
+    assert r1.ok and r2.ok and r1.backup != r2.backup
+    assert Path(r1.backup).read_text() == first  # the original was not overwritten
+    assert Path(r2.backup).read_text() == second
+
+
+def test_edit_whose_reply_was_lost_is_still_pending(fake_lists, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    env, fake = fake_lists()
+    conn = env.conn()
+    mgr = _mgr(env)
+    w = manage.ManageWorker(env.cfg, conn, mgr, clock=lambda: 1_800_000_000)
+    real = listmgr.ListManager.apply_env
+
+    def swapped_then_lost(self, base, new):  # type: ignore[no-untyped-def]
+        real(self, base, new)
+        raise listmgr.ListMgrError("timeout: command exceeded 30s")
+
+    monkeypatch.setattr(listmgr.ListManager, "apply_env", swapped_then_lost)
+    jid = store.job_enqueue(
+        conn,
+        "edit",
+        json.dumps({"op": "toggle", "name": "oisd_big", "enabled": False}),
+        "",
+        source="tui",
+        now=1_800_000_000,
+    )
+    w.step()
+    job = store.job_get(conn, jid)
+    assert job is not None and job.state == "done"
+    assert "# oisd_big|" in fake.env_file.read_text()
+    assert store.meta_get(conn, "lm_dirty")  # shown as pending, so it gets applied
+
+
+def test_update_that_outlives_the_timeout_still_refreshes(fake_lists, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    env, _ = fake_lists()
+    conn = env.conn()
+    mgr = _mgr(env)
+    w = manage.ManageWorker(env.cfg, conn, mgr, clock=lambda: 1_800_000_000)
+
+    def gone(*_a, **_k):  # type: ignore[no-untyped-def]
+        raise listmgr.ListMgrError("timeout: command exceeded 900s")
+
+    monkeypatch.setattr(mgr, "run_update", gone)
+    jid = store.job_enqueue(conn, "update", "{}", "", source="tui", now=1_800_000_000)
+    w.step()
+    job = store.job_get(conn, jid)
+    assert job is not None and job.state == "failed"
+    assert "may still finish on the Firewalla" in json.loads(job.result)["error"]
+    assert conn.execute("SELECT COUNT(*) FROM pull_requests WHERE claimed IS NULL").fetchone()[0]
+    assert store.meta_get(conn, "lm_status")  # status refreshed: shows the run as running
+
+
+def test_job_result_that_could_not_be_stored_is_retried(fake_lists, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    env, _ = fake_lists()
+    conn = env.conn()
+    w = manage.ManageWorker(env.cfg, conn, _mgr(env), clock=lambda: 1_800_000_000)
+    real = store.job_finish
+    state = {"locked": True}
+
+    def locked(*a, **k):  # type: ignore[no-untyped-def]
+        if state["locked"]:
+            raise sqlite3.OperationalError("database is locked")
+        return real(*a, **k)
+
+    monkeypatch.setattr(store, "job_finish", locked)
+    monkeypatch.setattr(manage.time, "sleep", lambda _s: None)
+    jid = store.job_enqueue(conn, "refresh", "{}", "", source="tui", now=1_800_000_000)
+    w.step()
+    assert store.job_get(conn, jid).state == "running"  # type: ignore[union-attr]
+    state["locked"] = False
+    w.step()
+    assert store.job_get(conn, jid).state == "done"  # type: ignore[union-attr]
+
+
+# ------------------------------------------------------------------ ALLOW_FILE
+
+
+def test_allow_remove_never_rewrites_the_file_in_place(fake_lists, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    allow_file = tmp_path / "fw" / "00-allow.conf"
+    env, _ = fake_lists(ALLOW_FILE=str(allow_file))
+    keep = '    local-zone: "keep.example." transparent'
+    allow_file.write_text(f'server:\n{keep}\n    local-zone: "gone.example." transparent\n')
+    allow_file.chmod(0o640)
+    inode = allow_file.stat().st_ino
+    rc, _, err = Remote(env.cfg, local_prefix()).run_rc(
+        allow.remove_command(env.cfg, "gone.example") or ""
+    )
+    assert rc == 0, err
+    assert allow_file.read_text() == f"server:\n{keep}\n"
+    assert allow_file.stat().st_ino != inode  # replaced by rename, never truncated
+    assert stat.S_IMODE(allow_file.stat().st_mode) == 0o640
+    assert [f.name for f in allow_file.parent.iterdir() if f.name.startswith(".")] == []
+
+
+def test_allow_append_after_a_line_without_newline(fake_lists, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    allow_file = tmp_path / "fw" / "00-allow.conf"
+    env, _ = fake_lists(ALLOW_FILE=str(allow_file))
+    allow_file.write_text('server:\n    local-zone: "hand.example." transparent')  # no "\n"
+    rc, _, err = Remote(env.cfg, local_prefix()).run_rc(
+        allow.apply_command(env.cfg, "new.example") or ""
+    )
+    assert rc == 0, err
+    assert allow_file.read_text().splitlines() == [
+        "server:",
+        '    local-zone: "hand.example." transparent',
+        '    local-zone: "new.example." transparent',
+    ]
+
+
+# ------------------------------------------------------------------ mirrors
+
+
+def test_missing_mirror_is_rebuilt_before_the_firewalla_copy_goes(make_env) -> None:  # type: ignore[no-untyped-def]
+    """A mirror lost in a power cut used to keep its rotated file on the Firewalla forever."""
+    env = make_env(REMOTE_DELETE="false")
+    rotated = env.fw_dir / "blocks.log.1797350000"
+    rotated.write_text(block_line(T0, "x.example"))
+    original = rotated.read_bytes()
+    conn = env.conn()
+    p = env.puller(conn)
+    p.pull()
+    fs = next(s for s in store.file_states(conn) if s.name == rotated.name)
+    Path(fs.mirror_path).unlink()
+    assert any("mirror missing" in w for w in reconcile_mirrors(conn))
+    p.cfg = dataclasses.replace(p.cfg, remote_delete=True)
+    stats = p.pull()
+    assert not rotated.exists()
+    assert Path(fs.mirror_path).read_bytes() == original
+    assert any("repaired" in w for w in stats.warnings)
+    assert total(conn) == 1  # rebuilding the archive never counts twice
+
+
+def test_leftover_heal_file_is_removed_at_start(make_env) -> None:  # type: ignore[no-untyped-def]
+    env = make_env()
+    conn = env.conn()
+    env.cfg.log_dir.mkdir(parents=True, exist_ok=True)
+    leftover = env.cfg.log_dir / "blocks-1797350000-42.log.heal"
+    leftover.write_bytes(b"x" * 10)
+    reconcile_mirrors(conn, env.cfg.log_dir)
+    assert not leftover.exists()

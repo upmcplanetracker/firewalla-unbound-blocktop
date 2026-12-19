@@ -12,6 +12,8 @@ strings contain the configured script and file paths (validated, quoted), list n
 
 from __future__ import annotations
 
+import contextlib
+import hashlib
 import json
 import re
 import shlex
@@ -316,11 +318,12 @@ class ListManager:
             raise ListMgrError("blocklists.env would be unexpectedly large")
         tmp = shlex.quote(f"{self.cfg.list_env_file}.new.{uuid.uuid4().hex[:12]}")
         env = self._env
-        stage = f"umask 077; cat > {tmp}"
-        rc, _, err = self.remote.run_rc(stage, data=data, timeout=30)
-        if rc != 0:
-            raise ListMgrError(f"cannot stage the new file: {err[-120:]}")
+        new_sha = hashlib.sha256(data).hexdigest()
         try:
+            stage = f"umask 077; cat > {tmp}"
+            rc, _, err = self.remote.run_rc(stage, data=data, timeout=30)
+            if rc != 0:
+                raise ListMgrError(f"cannot stage the new file: {err[-120:]}")
             out = self._json(f"--validate --env {tmp}", "validate", ok_codes=(0, 2))
             check = parse_validate(out)
             if not check.ok:
@@ -328,20 +331,34 @@ class ListManager:
             epoch = int(self._clock())
             bak = shlex.quote(f"{self.cfg.list_env_file}.bak.{epoch}")
             keep = self.cfg.list_env_backups
+            # The staged copy must be exactly what was sent: one cut short at a line
+            # boundary still validates, and update_dns.sh would then remove the list files
+            # of every line missing from it. sync before mv, so a power cut cannot leave an
+            # empty blocklists.env. A backup name already taken this second gets a suffix.
             swap = (
                 f'[ "$(sha256sum < {env} | cut -d" " -f1)" = {base_sha} ] || exit 3; '
-                f"cp -p -- {env} {bak} && mv -f -- {tmp} {env} && "
+                f'[ "$(sha256sum < {tmp} | cut -d" " -f1)" = {new_sha} ] || exit 4; '
+                f'B={bak}; [ -e "$B" ] && B="$B.$$"; '
+                f'cp -p -- {env} "$B" && sync -- {tmp} && mv -f -- {tmp} {env} && '
+                f'echo "$B" && '
                 f"{{ ls -1 {env}.bak.* 2>/dev/null | sort -r | tail -n +{keep + 1} "
                 f"| xargs -r rm -f --; }}"
             )
-            rc, _, err = self.remote.run_rc(swap, timeout=30)
+            rc, swapped, err = self.remote.run_rc(swap, timeout=30)
         finally:
-            self.remote.run_rc(f"rm -f -- {tmp}", timeout=15)
+            # Never hide the outcome above; a leftover .new.* file is harmless.
+            with contextlib.suppress(RemoteError):
+                self.remote.run_rc(f"rm -f -- {tmp}", timeout=15)
         if rc == 3:
             return ApplyResult(False, "blocklists.env changed on the Firewalla: reload and retry")
+        if rc == 4:
+            return ApplyResult(False, "the new file arrived incomplete on the Firewalla: retry")
         if rc != 0:
             raise ListMgrError(f"install failed (exit {rc}): {err[-120:]}")
-        return ApplyResult(True, "saved", backup=f"{self.cfg.list_env_file}.bak.{epoch}")
+        backup = swapped.decode("utf-8", "replace").strip().splitlines()
+        return ApplyResult(
+            True, "saved", backup=backup[0] if backup else f"{self.cfg.list_env_file}.bak.{epoch}"
+        )
 
     # ------------------------------------------------------------ schedule, allow
 

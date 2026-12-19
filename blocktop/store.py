@@ -13,7 +13,7 @@ import re
 import sqlite3
 from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple
@@ -280,16 +280,33 @@ def connect_ro(path: Path) -> sqlite3.Connection:
     return conn
 
 
+def _rollback(conn: sqlite3.Connection) -> None:
+    """Roll back if a transaction is still open (SQLite may already have rolled it back
+    itself, e.g. after ``SQLITE_FULL``); never raises over the error being handled."""
+    if conn.in_transaction:
+        with suppress(sqlite3.Error):
+            conn.execute("ROLLBACK")
+
+
 @contextmanager
 def transaction(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
-    """``BEGIN IMMEDIATE`` … ``COMMIT``; rolls back on any exception."""
+    """``BEGIN IMMEDIATE`` … ``COMMIT``; rolls back on any exception.
+
+    A failed ``COMMIT`` (disk full, I/O error, deferred constraint) is rolled back too:
+    left open, the connection would stay inside that transaction, so every later
+    ``BEGIN`` failed and every autocommit write joined a transaction that never committed.
+    """
     conn.execute("BEGIN IMMEDIATE")
     try:
         yield conn
     except BaseException:
-        conn.execute("ROLLBACK")
+        _rollback(conn)
         raise
-    conn.execute("COMMIT")
+    try:
+        conn.execute("COMMIT")
+    except BaseException:
+        _rollback(conn)
+        raise
 
 
 # --------------------------------------------------------------------- meta
@@ -448,6 +465,14 @@ def pull_finish(
         " parse_errors=?, rotated=? WHERE id=?",
         (now, int(ok), err, bytes_, lines, blocks, duplicates, parse_errors, rotated, pull_id),
     )
+
+
+def pulls_interrupted(conn: sqlite3.Connection, now: int) -> int:
+    """At daemon start: a pull left without ``finished`` was cut off. Mark it failed."""
+    return conn.execute(
+        "UPDATE pulls SET finished=?, ok=0, err='interrupted by a restart' WHERE finished IS NULL",
+        (now,),
+    ).rowcount
 
 
 def recent_pulls(conn: sqlite3.Connection, limit: int = 50) -> list[tuple[object, ...]]:
@@ -1346,7 +1371,10 @@ def job_recover(conn: sqlite3.Connection, now: int) -> int:
     """After a restart: a job left ``running`` was cut off. Mark it failed."""
     return conn.execute(
         "UPDATE manage_jobs SET state='failed', finished=?, params='{}',"
-        " result='{\"error\": \"interrupted by a restart\"}' WHERE state='running'",
+        " result=CASE kind WHEN 'update' THEN"
+        ' \'{"error": "interrupted by a restart - the update may still finish'
+        " on the Firewalla\"}'"
+        " ELSE '{\"error\": \"interrupted by a restart\"}' END WHERE state='running'",
         (now,),
     ).rowcount
 

@@ -31,6 +31,8 @@ WEEK = 7 * 86400
 # index or VACUUM) for at most this many PULL_TIMEOUT_SECONDS; a loop stuck longer goes
 # unhealthy and the healthcheck restarts the container.
 WATCHDOG_TIMEOUTS = 3
+# A failed daily prune or weekly VACUUM is tried again after this long, not on every tick.
+MAINTENANCE_RETRY = 3600
 
 
 def _minutes(seconds: int) -> int:
@@ -260,23 +262,45 @@ class Daemon:
         log.info(line, *args)
 
     def _maintenance(self, now: int) -> None:
-        last_prune = int(store.meta_get(self.conn, "last_prune", "0") or 0)
-        if now - last_prune >= 86400:
-            retention.run(self.conn, self.cfg.log_dir, self.cfg.days_keep_data, now)
-            store.meta_set(self.conn, last_prune=now)
-        last_vacuum = int(store.meta_get(self.conn, "last_vacuum", "0") or 0)
-        if now - last_vacuum >= WEEK:
-            store.vacuum(self.conn)
-            store.meta_set(self.conn, last_vacuum=now)
+        """Daily retention and weekly VACUUM. A failure (a VACUUM needs about the database's
+        size in free space) is logged and retried after :data:`MAINTENANCE_RETRY`; it never
+        stops the pull that follows in the same tick."""
+        jobs = (
+            ("last_prune", 86400, lambda: retention.run(
+                self.conn, self.cfg.log_dir, self.cfg.days_keep_data, now
+            )),
+            ("last_vacuum", WEEK, lambda: store.vacuum(self.conn)),
+        )  # fmt: skip
+        for key, every, job in jobs:
+            last = int(store.meta_get(self.conn, key, "0") or 0)
+            if now - last < every:
+                continue
+            try:
+                job()
+            except (OSError, sqlite3.Error) as exc:
+                log.warning(
+                    "%s failed (retry in %d min): %s", key[5:], MAINTENANCE_RETRY // 60, exc
+                )
+                store.meta_set(self.conn, **{key: now - every + MAINTENANCE_RETRY})
+            else:
+                store.meta_set(self.conn, **{key: now})
+
+    def _alerts(self, now: int) -> None:
+        """Evaluate and send alerts; a failure is logged, never fatal to the tick."""
+        if self.sender is None or now < self.next_alert_check:
+            return
+        self.next_alert_check = now + alerts.CHECK_EVERY
+        try:
+            alerts.check(self.conn, self.cfg, now, self.started, self.sender)
+        except Exception as exc:  # a bug or odd data: alerts must never stop the pull
+            log.warning("alert check failed: %s", exc)
 
     def tick(self) -> None:
         """One loop iteration."""
         touch(self.cfg.health_path)
         now = int(self.clock())
         self._maintenance(now)
-        if self.sender is not None and now >= self.next_alert_check:
-            alerts.check(self.conn, self.cfg, now, self.started, self.sender)
-            self.next_alert_check = now + alerts.CHECK_EVERY
+        self._alerts(now)
 
         kind = store.claim_pull_requests(self.conn, now)
         breaker_open = now < self.breaker_until
@@ -396,7 +420,9 @@ def main(cfg: Config) -> int:
     signal.signal(signal.SIGINT, _handle)
 
     conn = store.connect_rw(cfg.db_path)
-    for warning in reconcile_mirrors(conn):
+    if closed := store.pulls_interrupted(conn, int(time.time())):
+        log.warning("%d pull(s) were cut off by a restart: marked failed", closed)
+    for warning in reconcile_mirrors(conn, cfg.log_dir):
         log.warning("%s", warning)
     cfg.export_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     puller = Puller(cfg, conn, Remote(cfg), NoopAttributor())

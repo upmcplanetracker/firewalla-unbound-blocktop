@@ -91,7 +91,7 @@ Which list blocked each domain. Built for [firewalla-huge-blocklists](https://gi
 | `LIST_MANAGE_WEB` | `off` | Also allow management in the web UI (no login: use an authenticating proxy) |
 | `LIST_SCRIPT` | `/home/pi/update_dns.sh` | Where the script is on the Firewalla |
 | `LIST_ENV_FILE` | `/home/pi/.firewalla/config/blocklists.env` | The list definitions file |
-| `LIST_UPDATE_TIMEOUT` | `900` | Seconds blocktop waits for one update run (`60`–`21600`); a normal update takes a few minutes |
+| `LIST_UPDATE_TIMEOUT` | `900` | Seconds blocktop waits for one update run (`60`–`21600`); a normal update takes a few minutes. After that blocktop stops waiting, but the run keeps going on the Firewalla: the job says so, and the Lists status shows when it finishes |
 | `LIST_ENV_BACKUPS` | `10` | `blocklists.env.bak.<epoch>` copies kept (`1`–`100`) |
 
 ## Clients

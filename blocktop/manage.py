@@ -110,6 +110,9 @@ class ManageWorker:
         self.stop = stop or threading.Event()
         self.clock = clock
         self._next_status = 0.0
+        # (job id, ok, result) whose job_finish could not be stored yet: retried every
+        # step, or the job stays "running" and every later update coalesces into it.
+        self._unfinished: tuple[int, bool, str] | None = None
         store.job_recover(conn, int(clock()))
 
     # ------------------------------------------------------------ loop
@@ -129,6 +132,10 @@ class ManageWorker:
 
     def step(self) -> bool:
         """Run one queued job, else refresh the snapshot if it is due. True if work was done."""
+        if self._unfinished is not None:
+            job_id, ok, result = self._unfinished
+            store.job_finish(self.conn, job_id, int(self.clock()), ok, result)
+            self._unfinished = None
         now = int(self.clock())
         job = store.job_claim(self.conn, now)
         if job is not None:
@@ -180,7 +187,12 @@ class ManageWorker:
         except Exception as exc:  # a bug: fail the job, keep the worker alive
             log.exception("manage: job %s crashed", job.id)
             ok, result = False, {"error": f"internal: {type(exc).__name__}"}
-        _retry(lambda: store.job_finish(self.conn, job.id, int(self.clock()), ok, _dump(result)))
+        done = (job.id, ok, _dump(result))
+        try:
+            _retry(lambda: store.job_finish(self.conn, done[0], int(self.clock()), ok, done[2]))
+        except sqlite3.Error:
+            self._unfinished = done
+            log.warning("manage: job %s result not stored yet; retrying", job.id)
         log.info("manage: %s %s -> %s", job.kind, job.detail, "ok" if ok else "failed")
 
     def _event(self, job_id: int, kind: str, data: str) -> None:
@@ -210,7 +222,18 @@ class ManageWorker:
         if applied is None and not store.meta_get(self.conn, "lm_dirty"):
             applied = envfile.sha(text)  # nothing pending now, so this file is what is live
             store.meta_set(self.conn, lm_applied_sha=applied)
-        res = self.mgr.apply_env(envfile.sha(text), new)
+        try:
+            res = self.mgr.apply_env(envfile.sha(text), new)
+        except (ListMgrError, RemoteError):
+            # The swap may have happened with only its reply lost (SSH drop, timeout):
+            # then the edit is live and must show as pending, or it is never applied.
+            try:
+                landed = envfile.sha(self.mgr.read_env()) == envfile.sha(new)
+            except (ListMgrError, RemoteError):
+                landed = False
+            if not landed:
+                raise
+            res = listmgr.ApplyResult(True, "saved (confirmed after a lost reply)")
         self.snapshot()
         if res.ok:
             # Pending only if the file now differs from what the last full update used: an
@@ -260,16 +283,22 @@ class ManageWorker:
             before = envfile.sha(self.mgr.read_env()) if full else None
         except ListMgrError:
             before = None
-        rc, err = self.mgr.run_update(
-            on_event,
-            on_log,
-            dry_run=bool(p.get("dry_run")),
-            force=bool(p.get("force")),
-            only=[str(n) for n in p.get("only", [])],
-        )
-        # The script rewrote its list files: have the next pull re-index them.
-        store.request_pull(self.conn, "manual", int(self.clock()))
-        self.snapshot()
+        try:
+            rc, err = self.mgr.run_update(
+                on_event,
+                on_log,
+                dry_run=bool(p.get("dry_run")),
+                force=bool(p.get("force")),
+                only=[str(n) for n in p.get("only", [])],
+            )
+        except ListMgrError as exc:
+            # ssh gone (LIST_UPDATE_TIMEOUT, network): update_dns.sh ignores SIGHUP and
+            # keeps going on the Firewalla, so say so; the snapshot below shows "running".
+            raise ListMgrError(f"{exc} - the update may still finish on the Firewalla") from exc
+        finally:
+            # The script (maybe) rewrote its list files: have the next pull re-index them.
+            store.request_pull(self.conn, "manual", int(self.clock()))
+            self.snapshot()
         if rc not in (0, 2) and "password is required" in err:
             raise ListMgrError(SUDO_HINT)
         if rc == 0 and full:

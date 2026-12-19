@@ -125,3 +125,15 @@ Done: v1 (§12/§14), v1.1 (§15), v1.2 (§16). Current: plan.md §18. Branch: `
 - [ ] sync markdown with firewalla-huge-blocklists (its `docs/CONFIGURATION.md` "Machine-readable interface")
 - [x] P4: schedule modal, apply-allow from drill-down, dry-run preview (branch `feat/p4-schedule-allow-diff`)
 - [ ] PR → `main`
+
+## §37 boundary hardening, round 2 (both repos)
+- [x] audit + plan (§37)
+- [x] script: `--only` URL change, cache temp + check-dir cleanup, journal `@epoch`, tests, 3.2.4, docs
+- [x] store: failed COMMIT rollback
+- [x] daemon: isolate maintenance/alerts, retry stamp; close interrupted pull rows
+- [x] listmgr: staged sha check + sync, temp cleanup, backup name; worker re-check after lost reply
+- [x] allow: atomic remove, newline before append
+- [x] pull: fsync heal/mirror dir, heal missing/short mirror, `.heal` cleanup
+- [x] manage: post-run steps on timeout, pending job_finish
+- [x] tests, ruff/mypy, docs
+- [x] PRs → `main` (#55 here, firewalla-huge-blocklists#33)
