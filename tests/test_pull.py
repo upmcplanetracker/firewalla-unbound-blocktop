@@ -271,3 +271,27 @@ def test_inode_reuse_detected(make_env) -> None:  # type: ignore[no-untyped-def]
     assert env.active.stat().st_size > size
     stats = p.pull()
     assert any("inode reused" in w for w in stats.warnings)
+
+
+def test_same_size_wrong_bytes_mirror_is_repaired_then_deleted(make_env) -> None:  # type: ignore[no-untyped-def]
+    """Equal length, different content: re-fetch the Firewalla copy, verify, then delete it."""
+    env = make_env(REMOTE_DELETE="false")
+    rotated = env.fw_dir / "blocks.log.1797350000"
+    rotated.write_text(block_line(T0, "x.example"))
+    conn = env.conn()
+    p = env.puller(conn)
+    p.pull()
+    fs = next(s for s in store.file_states(conn) if s.name == rotated.name)
+    mirror = Path(fs.mirror_path)
+    good = mirror.read_bytes()
+    bad = bytearray(good)
+    bad[5] ^= 0x01
+    mirror.write_bytes(bytes(bad))
+    p.cfg = dataclasses.replace(p.cfg, remote_delete=True)
+    stats = p.pull()
+    assert mirror.read_bytes() == good
+    assert not rotated.exists()
+    assert any("mirror repaired" in w for w in stats.warnings)
+    assert not any("checksum mismatch" in w for w in stats.warnings)
+    assert not str(store.meta_get(conn, "rotation_status")).startswith("verify failed")
+    assert not mirror.with_name(mirror.name + ".heal").exists()

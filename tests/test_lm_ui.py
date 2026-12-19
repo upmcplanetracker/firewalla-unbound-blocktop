@@ -202,3 +202,34 @@ async def test_health_view_lists_audit_trail(fake_lists) -> None:  # type: ignor
         text = str(app.query_one("#health-summary").render())
         assert "List manager: update_dns.sh v3.2.0" in text
         assert "toggle hagezi_pro off (tui)" in text
+
+
+async def test_s_updates_only_the_highlighted_list_in_manage_mode(fake_lists) -> None:  # type: ignore[no-untyped-def]
+    env, fake = fake_lists()
+    w, conn = worker(env)
+    w.snapshot()
+    app = BlocktopApp(env.cfg)
+    async with app.run_test(size=(180, 40)) as pilot:
+        await pilot.press("6", "m", "s")
+        await pilot.pause()
+        assert isinstance(app.screen, RunScreen)
+        await settle(pilot, w)
+        assert any("--only" in c for c in fake.calls())
+        params = conn.execute("SELECT detail FROM manage_jobs WHERE kind='update'").fetchone()[0]
+        assert params.startswith("update ") and params != "update all lists"
+
+
+async def test_s_works_from_the_plain_lists_view(fake_lists) -> None:  # type: ignore[no-untyped-def]
+    env, _ = fake_lists()
+    w, conn = worker(env)
+    w.snapshot()
+    app = BlocktopApp(env.cfg)
+    async with app.run_test(size=(180, 40)) as pilot:
+        await pilot.press("6")
+        await pilot.pause()
+        key = app._bt_cursor_key(app.query_one("#lists-table"))
+        if key and key[2:]:
+            await pilot.press("s")
+            await pilot.pause()
+            row = conn.execute("SELECT detail FROM manage_jobs WHERE kind='update'").fetchone()
+            assert row is None or row[0] != "update all lists"

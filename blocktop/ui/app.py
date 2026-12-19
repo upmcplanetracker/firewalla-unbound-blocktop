@@ -9,6 +9,7 @@ import re
 from collections import Counter
 from collections.abc import Iterable, Mapping
 from datetime import datetime
+from pathlib import Path
 from typing import ClassVar, cast
 from zoneinfo import ZoneInfo
 
@@ -325,7 +326,8 @@ class HelpScreen(ModalScreen[None]):
   d          Delete (asks)         J/K  Move down / up (order = who is
              credited for shared domains)   c  Check the URL downloads
   u          Update all lists (live progress; Esc detaches, run goes on)
-  U D F      Update one list / dry run / force      R  Reload
+  s          Update the highlighted list only (also from the plain Lists view)
+  D F        Dry run / force      R  Reload
 
 [b]Symbols (Domains / TLDs)[/b]
   [red]▲[/]          At least 25% more blocks than the previous period of the same
@@ -810,7 +812,8 @@ class BlocktopApp(App[None]):
         Binding("J", "lm_move(1)", "Down"),
         Binding("c", "lm_check", "Check URL"),
         Binding("u", "lm_update", "Update all"),
-        Binding("U", "lm_update_one", "Update one"),
+        Binding("s", "lm_update_one", "Update selected"),
+        Binding("U", "lm_update_one", "Update selected", show=False),
         Binding("D", "lm_dry", "Dry run"),
         Binding("F", "lm_force", "Force"),
         Binding("R", "lm_reload", "Reload"),
@@ -1431,8 +1434,8 @@ class BlocktopApp(App[None]):
             return False
         if action == "lm_mode":
             return not self.lm_mode
-        # `u` also starts or shows a run from the read-only status view
-        return self.lm_mode or action == "lm_update"
+        # `u` and `s` also start a run from the read-only status view
+        return self.lm_mode or action in ("lm_update", "lm_update_one")
 
     def _bt_maximized_changed(self, _value: object) -> None:
         self.refresh_bindings()  # "esc Back" appears / goes
@@ -1691,10 +1694,30 @@ class BlocktopApp(App[None]):
         """Update every enabled list (or show the run that is already going)."""
         self._lm_start_update({}, "update all lists")
 
+    def _lm_selected_any_view(self) -> listmgr.EnvLine | None:
+        """The highlighted list: from the env table in manage mode, else the block-count
+        row (matched to its env line by output file)."""
+        if self.lm_mode:
+            return self._lm_selected()
+        key = self._bt_cursor_key(self.query_one("#lists-table", DataTable))
+        if not key or not key.startswith("l:") or not key[2:]:
+            return None
+        return next(
+            (
+                ln
+                for ln in self._lm_snapshot().lines
+                if ln.kind == "list" and ln.output and Path(ln.output).name == key[2:]
+            ),
+            None,
+        )
+
     def action_lm_update_one(self) -> None:
         """Update only the highlighted list; the others use their cached copy."""
-        if (ln := self._lm_selected()) is not None and ln.kind == "list":
-            self._lm_start_update({"only": [ln.name]}, f"update {ln.name}")
+        ln = self._lm_selected_any_view()
+        if ln is None or ln.kind != "list":
+            self.notify("highlight an enabled list first", severity="warning")
+            return
+        self._lm_start_update({"only": [ln.name]}, f"update {ln.name}")
 
     def action_lm_dry(self) -> None:
         """Download and build everything but install nothing."""

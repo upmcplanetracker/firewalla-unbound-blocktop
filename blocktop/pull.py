@@ -99,6 +99,25 @@ def _sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+def _first_difference(a: Path, b: Path) -> tuple[int, int]:
+    """``(offset of the first differing byte, number of differing 1 MiB blocks)``."""
+    first, blocks, pos = -1, 0, 0
+    with a.open("rb") as fa, b.open("rb") as fb:
+        while True:
+            ca, cb = fa.read(1 << 20), fb.read(1 << 20)
+            if not ca and not cb:
+                break
+            if ca != cb:
+                blocks += 1
+                if first < 0:
+                    first = pos + next(
+                        (i for i, (x, y) in enumerate(zip(ca, cb, strict=False)) if x != y),
+                        min(len(ca), len(cb)),
+                    )
+            pos += max(len(ca), len(cb))
+    return max(first, 0), blocks
+
+
 def _encode_head(length: int, digest: str) -> str:
     return f"{length}:{digest}"
 
@@ -560,6 +579,8 @@ class Puller:
         local_size = mirror.stat().st_size if mirror.exists() else -1
         remote_sha = self.remote.range_sha(rf.name, fs.mirror_start, rf.size)
         local_sha = _sha256_file(mirror) if mirror.exists() else ""
+        if remote_sha != local_sha and local_size == expected:
+            local_sha = self._heal_mirror(fs, rf, remote_sha, stats) or local_sha
         if remote_sha != local_sha:
             stats.warnings.append(
                 f"{rf.name} checksum mismatch (mirror {local_size} bytes, expected {expected}; "
@@ -579,6 +600,40 @@ class Puller:
         if str(store.meta_get(self.conn, "rotation_status")).startswith("verify failed"):
             store.meta_set(self.conn, rotation_status="ok")  # the alert's cause is gone
         log.info("verified and deleted %s (%d bytes)", rf.name, rf.size)
+
+    def _heal_mirror(self, fs: FileState, rf: RemoteFile, remote_sha: str, stats: PullStats) -> str:
+        """Replace a same-size mirror whose bytes differ from the Firewalla's copy.
+
+        The Firewalla's file is the original and is about to be deleted only if the mirror
+        equals it, so re-fetching ``[mirror_start, rf.size)`` loses nothing. The first
+        differing offset is logged so the cause can be found. Returns the new mirror's
+        sha256, or ``""`` if it could not be fetched or still does not match (the file is
+        then kept on the Firewalla, as before).
+        """
+        mirror = Path(fs.mirror_path)
+        tmp = mirror.with_name(mirror.name + ".heal")
+        expected = rf.size - fs.mirror_start
+        try:
+            with tmp.open("wb") as fh:
+                self.remote.read(rf.name, fs.mirror_start, expected, fh)
+            if tmp.stat().st_size != expected or _sha256_file(tmp) != remote_sha:
+                tmp.unlink(missing_ok=True)
+                return ""
+            first, chunks = _first_difference(mirror, tmp)
+            os.replace(tmp, mirror)
+        except (OSError, RemoteError) as exc:
+            tmp.unlink(missing_ok=True)
+            log.warning("could not re-fetch %s to repair its mirror: %s", rf.name, exc)
+            return ""
+        log.warning(
+            "%s: mirror differed from the Firewalla copy (first difference at byte %d, "
+            "%d MiB-block(s) differ); replaced it with the verified copy",
+            rf.name,
+            first,
+            chunks,
+        )
+        stats.warnings.append(f"{rf.name} mirror repaired from the Firewalla copy")
+        return remote_sha
 
     def _maybe_rotate(
         self, remote_files: list[RemoteFile], stats: PullStats, deadline: float
