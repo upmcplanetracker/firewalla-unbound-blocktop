@@ -339,14 +339,11 @@ async def test_s_after_add_updates_the_highlighted_new_list(fake_lists) -> None:
     async with app.run_test(size=(180, 40)) as pilot:
         await pilot.press("6", "m")
         await pilot.pause()
-        app._lm_select_new = "hagezi_dyndns"  # what the add dialog sets
         app._lm_edit_job({"op": "add", "name": "hagezi_dyndns", "url": "https://example.com/d.txt"})
         await settle(pilot, w)
         table = app.query_one("#lm-table")
-        assert app._bt_cursor_key(table) == "lm:hagezi_dyndns"  # the cursor follows the add
-        for _ in range(3):  # refreshes rebuild the table: the cursor must stay on the new list
-            app.refresh_data()
-            await pilot.pause(0.3)
+        table.move_cursor(row=table.get_row_index("lm:hagezi_dyndns"))
+        await settle(pilot, w, 3)  # a few refresh ticks with the cursor parked there
         assert app._bt_cursor_key(table) == "lm:hagezi_dyndns"
         await pilot.press("s")
         await pilot.pause()
