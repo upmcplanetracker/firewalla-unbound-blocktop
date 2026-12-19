@@ -162,14 +162,14 @@ async def test_ctrl_k_toggles_keys_panel(make_env) -> None:  # type: ignore[no-u
         assert not app.screen.query("HelpPanel") and not keys_key().has_class("-on")
 
 
-async def test_palette_has_no_screenshot(make_env) -> None:  # type: ignore[no-untyped-def]
+async def test_palette_has_no_screenshot_quit_or_keys(make_env) -> None:  # type: ignore[no-untyped-def]
     env = make_env()
     env.conn().close()
     app = BlocktopApp(env.cfg)
     async with app.run_test(size=(160, 40)) as pilot:
         await pilot.pause()
         titles = [c.title for c in app.get_system_commands(app.screen)]
-        assert "Screenshot" not in titles and "Quit" not in titles and "Keys" in titles
+        assert "Screenshot" not in titles and "Quit" not in titles and "Keys" not in titles
 
 
 async def test_esc_still_clears_filter_from_the_table(make_env) -> None:  # type: ignore[no-untyped-def]
@@ -207,3 +207,19 @@ async def test_ctrl_f_toggles_maximize(make_env) -> None:  # type: ignore[no-unt
         await pilot.press("enter")  # Enter must never maximize (why not ^m)
         await pilot.pause()
         assert app.screen.maximized is None
+
+
+async def test_footer_labels_say_what_they_act_on(make_env) -> None:  # type: ignore[no-untyped-def]
+    """`r` pulls block data, `u` updates blocklists: the footer must not leave that to guesswork."""
+    env = make_env()
+    env.conn().close()
+    app = BlocktopApp(env.cfg)
+    async with app.run_test(size=(80, 40)) as pilot:  # phone-ish width: wraps onto rows
+        await pilot.pause()
+        labels = {k.action: str(k.description) for k in app.query("ToggleFooter FooterKey")}
+        assert labels["pull_now"] == "Pull latest blocks"
+        assert labels["group"] == "Group by site"
+        footer = app.query_one("ToggleFooter")
+        assert all(
+            k.region.right <= footer.region.right for k in app.query("ToggleFooter FooterKey")
+        )

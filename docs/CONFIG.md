@@ -198,7 +198,7 @@ The header's `next:` is the next scheduled pull with a countdown, e.g. `next: 11
 | `o` | Look up the highlighted site or domain (`LOOKUP_URL`, default Cisco Talos). Web UI: opens a new tab. Terminal: copies the link (OSC 52) and shows it, since the container has no browser. Off in the TLDs view |
 | Drill-down: links / `o` | One clickable lookup link per level (`a.b.nytimes.com` · `b.nytimes.com` · `nytimes.com`); `o` opens the full name |
 | `t` | Blocklist tag on each domain in the flat Domains view (`g`) |
-| `r` | Pull now; stays on the current view and refreshes when the pull finishes. Extra presses are ignored while it is pending (and for 5 s) |
+| `r` | Pull latest blocks now; stays on the current view and refreshes when the pull finishes. Extra presses are ignored while it is pending (and for 5 s) |
 | `L` | Open the Live window (last 5 minutes); pulls at once and follows. `f` stops or restarts, `r` pulls now |
 | `/` | Filter by domain substring; the footer shows `esc Back`, which closes and clears it |
 | `^k` | Show / hide the keys panel on the right (lit while shown); same as command palette → Keys |
