@@ -109,6 +109,10 @@ def test_leftover_rotated_file_swept_on_startup(make_env) -> None:  # type: igno
     assert not leftover.exists()
 
 
+# Longer than the file it mirrors: a real mismatch (a short or missing mirror is repaired).
+LONGER = b"tampered, and longer than the Firewalla file it claims to mirror\n" * 4
+
+
 def test_checksum_mismatch_keeps_remote(make_env) -> None:  # type: ignore[no-untyped-def]
     env = make_env(REMOTE_DELETE="false")
     rotated = env.fw_dir / "blocks.log.1797350000"
@@ -117,7 +121,7 @@ def test_checksum_mismatch_keeps_remote(make_env) -> None:  # type: ignore[no-un
     p = env.puller(conn)
     p.pull()
     fs = next(s for s in store.file_states(conn) if s.name == rotated.name)
-    Path(fs.mirror_path).write_bytes(b"tampered\n")
+    Path(fs.mirror_path).write_bytes(LONGER)
     p.cfg = dataclasses.replace(p.cfg, remote_delete=True)
     p.pull()
     assert rotated.exists()
@@ -132,10 +136,10 @@ def test_mismatch_warning_reports_sizes(make_env) -> None:  # type: ignore[no-un
     p = env.puller(conn)
     p.pull()
     fs = next(s for s in store.file_states(conn) if s.name == rotated.name)
-    Path(fs.mirror_path).write_bytes(b"tampered\n")
+    Path(fs.mirror_path).write_bytes(LONGER)
     p.cfg = dataclasses.replace(p.cfg, remote_delete=True)
     stats = p.pull()
-    assert any("checksum mismatch (mirror 9 bytes, expected" in w for w in stats.warnings)
+    assert any("checksum mismatch (mirror 260 bytes, expected" in w for w in stats.warnings)
 
 
 def test_verify_failed_status_clears_once_file_verifies(make_env) -> None:  # type: ignore[no-untyped-def]
@@ -148,7 +152,7 @@ def test_verify_failed_status_clears_once_file_verifies(make_env) -> None:  # ty
     fs = next(s for s in store.file_states(conn) if s.name == rotated.name)
     mirror = Path(fs.mirror_path)
     good = mirror.read_bytes()
-    mirror.write_bytes(b"tampered\n")
+    mirror.write_bytes(LONGER)
     p.cfg = dataclasses.replace(p.cfg, remote_delete=True)
     p.pull()
     assert "verify failed" in str(store.meta_get(conn, "rotation_status"))

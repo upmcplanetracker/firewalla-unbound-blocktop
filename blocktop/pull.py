@@ -127,13 +127,33 @@ def _decode_head(value: str) -> tuple[int, str]:
     return (int(length) if length.isdigit() else 0), digest
 
 
-def reconcile_mirrors(conn: sqlite3.Connection) -> list[str]:
+def _fsync_dir(path: Path) -> None:
+    """Make a create/rename inside ``path`` durable (best effort where unsupported)."""
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
+def reconcile_mirrors(conn: sqlite3.Connection, log_dir: Path | None = None) -> list[str]:
     """Truncate mirrors to their committed length (crash recovery).
 
-    Returns warnings for mirrors that are shorter than committed (deleted or
-    damaged by hand); those files can no longer be verified before deletion.
+    Returns warnings for mirrors that are shorter than committed (deleted, damaged by
+    hand, or lost in a power cut); a rotated file whose mirror is short is re-fetched from
+    the Firewalla before it is deleted there. With ``log_dir``, leftover ``*.heal``
+    files of an interrupted repair are removed.
     """
     warnings: list[str] = []
+    if log_dir is not None:
+        for leftover in log_dir.glob("blocks-*.log.heal"):
+            leftover.unlink(missing_ok=True)
+            log.info("removed %s left by an interrupted mirror repair", leftover.name)
     for fs in store.file_states(conn):
         path = Path(fs.mirror_path)
         if not path.exists():
@@ -493,6 +513,7 @@ class Puller:
 
     def _append_mirror(self, fs: FileState, data: bytes) -> None:
         path = Path(fs.mirror_path)
+        created = not path.exists()
         fd = os.open(path, os.O_WRONLY | os.O_CREAT, 0o600)
         try:
             os.ftruncate(fd, fs.mirror_size)  # drop any uncommitted tail
@@ -504,6 +525,10 @@ class Puller:
             os.fsync(fd)
         finally:
             os.close(fd)
+        if created:
+            # Without this a power cut can drop the new file's directory entry after the
+            # database committed its bytes: the mirror would be missing for good.
+            _fsync_dir(path.parent)
 
     def _commit(
         self, fs: FileState, complete: bytes, size: int, cutoff: int, stats: PullStats
@@ -579,7 +604,11 @@ class Puller:
         local_size = mirror.stat().st_size if mirror.exists() else -1
         remote_sha = self.remote.range_sha(rf.name, fs.mirror_start, rf.size)
         local_sha = _sha256_file(mirror) if mirror.exists() else ""
-        if remote_sha != local_sha and local_size == expected:
+        if remote_sha != local_sha and local_size <= expected:
+            # Same size but different bytes, or missing/short (lost in a power cut, deleted
+            # by hand): every byte is committed already, so the Firewalla copy (the
+            # original) can rebuild the mirror. A mirror longer than the file is kept as a
+            # mismatch: then the Firewalla file is not what blocktop read.
             local_sha = self._heal_mirror(fs, rf, remote_sha, stats) or local_sha
         if remote_sha != local_sha:
             stats.warnings.append(
@@ -616,21 +645,26 @@ class Puller:
         try:
             with tmp.open("wb") as fh:
                 self.remote.read(rf.name, fs.mirror_start, expected, fh)
+                fh.flush()
+                os.fsync(fh.fileno())  # durable before the Firewalla copy is deleted
             if tmp.stat().st_size != expected or _sha256_file(tmp) != remote_sha:
                 tmp.unlink(missing_ok=True)
                 return ""
-            first, chunks = _first_difference(mirror, tmp)
+            if mirror.exists():
+                first, chunks = _first_difference(mirror, tmp)
+                how = f"first difference at byte {first}, {chunks} MiB-block(s) differ"
+            else:
+                how = "mirror was missing"
             os.replace(tmp, mirror)
+            _fsync_dir(mirror.parent)
         except (OSError, RemoteError) as exc:
             tmp.unlink(missing_ok=True)
             log.warning("could not re-fetch %s to repair its mirror: %s", rf.name, exc)
             return ""
         log.warning(
-            "%s: mirror differed from the Firewalla copy (first difference at byte %d, "
-            "%d MiB-block(s) differ); replaced it with the verified copy",
+            "%s: mirror differed from the Firewalla copy (%s); replaced it with the verified copy",
             rf.name,
-            first,
-            chunks,
+            how,
         )
         stats.warnings.append(f"{rf.name} mirror repaired from the Firewalla copy")
         return remote_sha

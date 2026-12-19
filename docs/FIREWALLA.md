@@ -72,7 +72,8 @@ Only with `LIST_MANAGE=on`. `<S>` is `LIST_SCRIPT`, `<E>` is `LIST_ENV_FILE`, bo
 | When | Command |
 |---|---|
 | Every 5 min and after each job | `<S> --status --json --env <E>` and `<S> --list-env --env <E>` (read-only, no root) |
-| Edit | `cat -- <E>`; the new file is staged with `cat > <E>.new.<hex>` (contents on stdin), then `<S> --validate --env <E>.new.<hex>`, then one command: check `sha256sum < <E>`, `cp -p <E> <E>.bak.<epoch>`, `mv -f <E>.new.<hex> <E>`, delete backups beyond `LIST_ENV_BACKUPS` |
+| Edit | `cat -- <E>`; the new file is staged with `cat > <E>.new.<hex>` (contents on stdin), then `<S> --validate --env <E>.new.<hex>`, then one command: check `sha256sum < <E>` (unchanged since read) and of the staged file (arrived complete), `cp -p <E> <E>.bak.<epoch>` (`.<pid>` added if that name is taken), `sync` the staged file, `mv -f <E>.new.<hex> <E>`, delete backups beyond `LIST_ENV_BACKUPS`; the staged file is removed whatever happens |
+| Allow / remove allow (`A`) | the persistent command below (append, with a newline first if the file lacks one, plus `local_zone … transparent`); removing writes the file without that line to a hidden `.<file>.tmp.<pid>` beside it, `sync`, then `mv` over it (never rewritten in place) |
 | Check URL | `read -r u; exec <S> --check-url "$u"` with the URL on stdin (downloads at most 64 MB, installs nothing) |
 | Update | `sudo -n <S> [--dry-run] [--force] [--only a,b] --progress` (list names must match `[A-Za-z0-9_.-]+`) |
 
@@ -88,7 +89,7 @@ The drill-down (Enter on a domain) shows two commands; `a` copies both and you r
 # Now, no restart; lost when Unbound restarts
 LD_LIBRARY_PATH=$U $U/unbound-control -c $U/unbound.conf local_zone id.rlcdn.com. transparent
 # Persistent; idempotent; creates ALLOW_FILE with "server:" if needed
-F=/home/pi/.firewalla/config/unbound_local/00-blocktop-allow.conf; L='    local-zone: "id.rlcdn.com." transparent'; [ -s "$F" ] || echo server: > "$F"; grep -qxF "$L" "$F" || echo "$L" >> "$F"
+F=/home/pi/.firewalla/config/unbound_local/00-blocktop-allow.conf; L='    local-zone: "id.rlcdn.com." transparent'; [ -s "$F" ] || echo server: > "$F"; { [ -z "$(tail -c1 "$F")" ] || echo >> "$F"; }; grep -qxF "$L" "$F" || echo "$L" >> "$F"
 ```
 
 - A `transparent` zone for the exact name beats a blocking parent zone (`rlcdn.com.`), so lookups resolve normally.

@@ -28,6 +28,11 @@ MAX_ALLOW_BYTES = 65536
 _SAFE_DOMAIN = re.compile(r"^(?!.*\.\.)[a-z0-9_-][a-z0-9_.-]{0,252}$")
 
 
+# A hand-edited file may end without a newline: appending would glue the new entry to its
+# last line and break Unbound's config. (tail -c1 of a file ending in "\n" is empty.)
+_NEWLINE = '{ [ -z "$(tail -c1 "$F")" ] || echo >> "$F"; }'
+
+
 def is_safe_domain(domain: str) -> bool:
     """True if ``domain`` can be pasted into a shell and an Unbound config verbatim."""
     return bool(_SAFE_DOMAIN.fullmatch(domain))
@@ -46,6 +51,7 @@ def allow_commands(cfg: Config, domain: str) -> tuple[str, str] | None:
     persistent = (
         f"F={path}; L={line}; "
         '[ -s "$F" ] || echo server: > "$F"; '
+        f"{_NEWLINE}; "
         'grep -qxF "$L" "$F" || echo "$L" >> "$F"'
     )
     return now, persistent
@@ -70,7 +76,7 @@ def apply_command(cfg: Config, domain: str) -> str | None:
         return None
     f, line, ctl = _allow_parts(cfg, name)
     return (
-        f'{f}; {line}; {{ [ -s "$F" ] || echo server: > "$F"; }} && '
+        f'{f}; {line}; {{ [ -s "$F" ] || echo server: > "$F"; }} && {_NEWLINE} && '
         f'{{ grep -qxF "$L" "$F" || echo "$L" >> "$F"; }} && '
         f"{{ {ctl} local_zone {name}. transparent >/dev/null 2>&1"
         " && echo NOW_OK || echo NOW_FAIL; }"
@@ -82,15 +88,23 @@ def remove_command(cfg: Config, domain: str) -> str | None:
 
     Unbound keeps the live allowance until it restarts or the lists are updated; removing a
     zone from the running server could unblock a listed name, so that is not attempted.
+
+    The file lives in Unbound's include directory, so it is never rewritten in place: the
+    new version goes to a hidden temp file beside it (Unbound skips dot files; the name
+    matches what update_dns.sh removes if it is ever left behind) and is renamed over it.
+    grep exit 1 (no line left) is fine; 2 (read/write error) fails without touching it.
     """
     name = domain.lower().rstrip(".")
     if not is_safe_domain(name):
         return None
     f, line, _ctl = _allow_parts(cfg, name)
     return (
-        f'{f}; {line}; [ -f "$F" ] || exit 0; T=$(mktemp) || exit 1; '
-        '{ grep -vxF -- "$L" "$F" || true; } > "$T" && cat "$T" > "$F"; rc=$?; '
-        'rm -f "$T"; exit $rc'
+        f'{f}; {line}; [ -f "$F" ] || exit 0; '
+        'T="$(dirname -- "$F")/.$(basename -- "$F").tmp.$$"; '
+        'cp -p -- "$F" "$T" || { rm -f -- "$T"; exit 1; }; '
+        'grep -vxF -- "$L" "$F" > "$T"; rc=$?; '
+        'if [ "$rc" -le 1 ] && sync -- "$T" && mv -f -- "$T" "$F"; then exit 0; fi; '
+        'rm -f -- "$T"; exit 1'
     )
 
 

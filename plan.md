@@ -549,3 +549,31 @@ Every list change only takes effect through a run, and a run is slow (downloads,
 - Manage-table rows being processed by a detached run show a live spinner and state.
 
 **Tests**: stub script emits `##PROGRESS` sequences (normal, one list failing, rollback, slow/no output, connection drop mid-run, old script without `--progress`); Textual pilot asserts stepper/row states, stall banners (fake clock), detach/reattach, result banners; script repo tests assert the phase order and that `--progress` leaves normal output unchanged.
+
+## 37. Boundary hardening, round 2 (both repos, 2026-12-19)
+Branches `fix/boundary-hardening-2` here and in firewalla-huge-blocklists. Second audit of every external boundary (SSH/remote files, script output, timestamps, ENV, container restarts), this time covering what §32 predates: list management (§36), the allow helper and update_dns.sh v3.2.x. Scope: silent data loss, crashes/stalls, duplicate work on retry. No style changes.
+
+### blocktop
+- **Failed COMMIT (stall/data loss):** `store.transaction` left the connection inside the open transaction when `COMMIT` itself failed (disk full, I/O error, deferred constraint). Every later write on that connection either failed ("cannot start a transaction within a transaction") or joined a transaction that never committed, until a restart; the `ROLLBACK` in the error path could also hide the real error. Now a failed `COMMIT` is rolled back, and `ROLLBACK` only runs while a transaction is open.
+- **Maintenance blocks pulls (stall):** an exception in daily retention, the weekly `VACUUM` (needs ~DB size free) or the alert check aborted `tick()` before the scheduled pull, and nothing was stamped, so it repeated every 2 s: no pulls, a full DB rewrite attempted every tick, heartbeat still healthy. Each step is now isolated; a failed prune/VACUUM is retried after an hour.
+- **Partial `blocklists.env` (data loss, cross-repo):** the staged candidate was not checked before the swap and not flushed. A candidate cut short at a line boundary still validates, and update_dns.sh then removes the generated `.conf` of every list missing from it. The swap now checks the staged file's sha256 against what blocktop sent and `sync`s it before `mv`; a failed stage removes its temp file.
+- **Lost edit acknowledgement:** when the swap succeeded but its reply was lost (SSH drop/timeout) the job failed and `lm_dirty` was never set: the edit was live but nothing showed as pending, and a retry was a no-op. On a failed apply the worker re-reads the file; if it already holds the new text the edit counts as saved.
+- **ALLOW_FILE rewrite (data loss/broken config):** removing an allow truncated `ALLOW_FILE` in place (`cat tmp > file`, temp in `/tmp`); an interrupted or disk-full write left a partial file inside `unbound_local/`, losing other entries and breaking Unbound's config (every list update then fails its config test). A grep read error (`|| true`) wrote an empty file. Now: hidden temp beside the file + `mv`; grep errors fail the command.
+- **ALLOW_FILE without trailing newline:** appending glued the new entry to a hand-edited last line (invalid config). A newline is added first (apply job and copy-paste command).
+- **Mirror durability:** `_heal_mirror` replaced the mirror without fsync right before the Firewalla copy is deleted; new mirrors were created without a directory fsync, so a power cut could drop the file while the DB had committed it, after which that rotated file could never be verified (kept on the Firewalla forever, permanent alert). Now: fsync file + directory; a missing or short mirror is rebuilt from the Firewalla copy (the original; counts are already committed). Leftover `*.heal` files are removed at start.
+- **Update outlives `LIST_UPDATE_TIMEOUT`:** ssh is killed but the script keeps running (it ignores HUP); the job raised before requesting the post-run pull and the status refresh. Both now always run, and the job says the run may still finish on the Firewalla (also for jobs cut off by a restart).
+- **Job stuck "running":** if `job_finish` still failed after its retries, the job stayed `running` and every later update was coalesced into it until a restart. The finish is kept and retried on the next worker step.
+- **Same-second env backup:** two edits in one second overwrote `blocklists.env.bak.<epoch>` (the pre-edit original). A taken name gets a `.<pid>` suffix; the result reports the real path.
+- **Pull cut off by a restart:** its `pulls` row kept `finished` empty forever. Closed as failed ("interrupted by a restart") at daemon start.
+
+### firewalla-huge-blocklists (update_dns.sh 3.2.4)
+- **`--only` after a URL change (wrong data):** an unselected list whose URL changed reused the cache of the *old* URL and was installed under the new `# Source:` header, recorded as ok. It is now downloaded.
+- **Cache temp leak:** cache files are written via `.<name>.domains.tmp.<pid>`; recovery only removed `*.tmp`, so a run killed while updating the cache leaked a full domain list per list. Recovery now removes them.
+- **`--check-url` work dirs:** a killed check left `unbound_check.*` (up to `CHECK_MAX_MB`) forever. Recovery removes ones older than 60 min (a running check is never touched).
+- **Journal window across DST:** `journalctl --since` got local wall time (ambiguous at the fall-back hour); now `@epoch`.
+
+### Tests
+Each finding gets a test that fails before the fix (blocktop `tests/test_boundaries.py`, script `tests/run_tests.sh`).
+
+### Docs
+FIREWALLA.md (edit + allow commands), CONFIG.md (`LIST_UPDATE_TIMEOUT` wording), CONFIGURATION.md (recovery list) in the other repo.
