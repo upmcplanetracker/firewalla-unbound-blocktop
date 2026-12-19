@@ -37,6 +37,18 @@ STALL_WARN = 60
 GOOD_OUTCOMES = frozenset({"updated", "unchanged", "dry_run", "ok"})
 
 
+def _int(v: object, default: int = 0) -> int:
+    """``v`` as an int; anything else (null, text, a newer script's odd value) is ``default``."""
+    if isinstance(v, bool):
+        return default
+    if isinstance(v, int):
+        return v
+    try:
+        return int(str(v))
+    except ValueError:
+        return default
+
+
 @dataclass(frozen=True, slots=True)
 class Preview:
     """What a finished run (usually a dry run) would change, from its progress events."""
@@ -136,9 +148,9 @@ class RunModel:
         self.last_event = ts
         phase, state = str(ev.get("phase", "")), str(ev.get("state", ""))
         if phase == "done":
-            self.exit = int(ev.get("exit", 0))
+            self.exit = _int(ev.get("exit"))
             self.outcome = str(ev.get("outcome", ""))
-            self.changed = int(ev.get("changed", 0))
+            self.changed = _int(ev.get("changed"))
             self.ended = ts
             return
         run = self.phases.get(phase)
@@ -148,14 +160,14 @@ class RunModel:
             self._fetch_list(ts, ev, state)
             return
         if phase == "fetch" and "n" in ev:
-            self.n_lists = max(self.n_lists, int(ev["n"]))
+            self.n_lists = max(self.n_lists, _int(ev["n"]))
         if phase == "plan" and state == "item":
             self.items.append((str(ev.get("action", "")), str(ev.get("file", ""))))
             return
         if phase == "plan" and state == "done":
-            self.changes = int(ev.get("changes", 0))
-            self.removes = int(ev.get("removes", 0))
-            self.legacy = int(ev.get("legacy", 0))
+            self.changes = _int(ev.get("changes"))
+            self.removes = _int(ev.get("removes"))
+            self.legacy = _int(ev.get("legacy"))
         self._set_phase(run, ts, state)
 
     @staticmethod
@@ -169,9 +181,9 @@ class RunModel:
 
     def _fetch_list(self, ts: int, ev: dict[str, Any], state: str) -> None:
         name = str(ev["list"])
-        row = self.lists.setdefault(name, ListRun(name, int(ev.get("i", len(self.lists) + 1))))
-        row.i = int(ev.get("i", row.i))
-        self.n_lists = max(self.n_lists, int(ev.get("n", 0)))
+        row = self.lists.setdefault(name, ListRun(name, _int(ev.get("i"), len(self.lists) + 1)))
+        row.i = _int(ev.get("i"), row.i)
+        self.n_lists = max(self.n_lists, _int(ev.get("n")))
         fetch = self.phases["fetch"]
         if fetch.state == "pending":
             self._set_phase(fetch, ts, "start")

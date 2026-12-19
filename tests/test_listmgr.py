@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from pathlib import Path
 
 import pytest
@@ -148,3 +149,17 @@ def test_run_update_streams_events_and_log(fake_lists) -> None:  # type: ignore[
     assert rc == 0 and log == ["downloading hagezi_pro"]
     assert [e["phase"] for e in events] == ["lock", "fetch", "fetch", "plan", "done"]
     assert fake.calls() == ["--only hagezi_pro --progress"]
+
+
+def test_status_tolerates_newer_script_fields() -> None:
+    """A later 3.x script that adds fields (same schema) still parses; missing ones default."""
+    d = json.loads((FIX / "status.json").read_text())
+    d["version"] = "3.9.1"
+    d["brand_new"] = {"x": [1, 2]}
+    d["lists"][0]["extra"] = "ignored"
+    del d["stale_days"]
+    st = listmgr.parse_status(json.dumps(d))
+    assert st.version == "3.9.1" and st.stale_days == 8 and st.lists[0].name == "hagezi_pro"
+    d["schema"] = 2
+    with pytest.raises(listmgr.ListMgrError, match="newer than this blocktop"):
+        listmgr.parse_status(json.dumps(d))

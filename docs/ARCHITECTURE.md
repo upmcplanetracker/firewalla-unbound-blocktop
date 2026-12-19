@@ -86,4 +86,4 @@ Each pull samples Unbound's counters *before* listing the log, so every block lo
 
 ## Not built yet
 
-RPZ (plan.md §17), Prometheus metrics, multiple Firewallas.
+Multiple Firewallas. (Native RPZ was considered and dropped: no real advantage over the converted `local-zone` files.)
