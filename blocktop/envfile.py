@@ -73,6 +73,12 @@ def entries(text: str) -> list[Entry]:
     return out
 
 
+def with_conf(output: str) -> str:
+    """``output`` with ``.conf`` appended unless it already ends in it (empty stays empty)."""
+    output = output.strip()
+    return output if not output or output.endswith(".conf") else f"{output}.conf"
+
+
 def check_fields(name: str, url: str, output: str) -> str | None:
     """First problem with the three fields, or ``None``."""
     if not NAME_RE.fullmatch(name):
@@ -115,7 +121,7 @@ def set_enabled(text: str, name: str, enabled: bool) -> str:
 def edit(text: str, name: str, *, url: str | None = None, output: str | None = None) -> str:
     """Change the URL and/or output file of a list (the name is its identity: delete + add)."""
     e = _find(text, name)
-    new_url, new_out = url or e.url, output or e.output
+    new_url, new_out = url or e.url, with_conf(output or e.output)
     if problem := check_fields(e.name, new_url, new_out):
         raise EnvEditError(problem)
     if new_out != e.output and any(o.output == new_out for o in entries(text) if o.name != name):
@@ -125,7 +131,7 @@ def edit(text: str, name: str, *, url: str | None = None, output: str | None = N
 
 def add(text: str, name: str, url: str, output: str | None = None, *, description: str = "") -> str:
     """Append a new enabled list after the last list line (or at the end)."""
-    output = output or f"{name}.conf"
+    output = with_conf(output or "") or f"{name}.conf"
     if problem := check_fields(name, url, output):
         raise EnvEditError(problem)
     existing = entries(text)

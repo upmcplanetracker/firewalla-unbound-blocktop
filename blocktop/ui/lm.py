@@ -337,7 +337,7 @@ class EditScreen(ModalScreen["dict[str, str] | None"]):
             yield Input(name, id="lm-name", disabled=not self.adding)
             yield Static("URL (http:// or https://)")
             yield Input(url, id="lm-url")
-            yield Static("Output file (default: <name>.conf)")
+            yield Static("Output file (.conf is added if missing; default: <name>.conf)")
             yield Input(output, id="lm-output", placeholder="<name>.conf")
             if self.adding:
                 yield Static("Description (optional, saved as a # comment)")
@@ -359,7 +359,7 @@ class EditScreen(ModalScreen["dict[str, str] | None"]):
         out = {
             "name": self.query_one("#lm-name", Input).value.strip(),
             "url": self.query_one("#lm-url", Input).value.strip(),
-            "output": self.query_one("#lm-output", Input).value.strip(),
+            "output": envfile.with_conf(self.query_one("#lm-output", Input).value),
         }
         if self.adding:
             out["description"] = self.query_one("#lm-desc", Input).value.strip()

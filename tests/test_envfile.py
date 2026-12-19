@@ -107,3 +107,23 @@ def test_crlf_and_no_trailing_newline_are_preserved() -> None:
 
 def test_sha_changes_with_content() -> None:
     assert envfile.sha(BASE) != envfile.sha(envfile.set_enabled(BASE, "oisd_big", False))
+
+
+@pytest.mark.parametrize(
+    ("typed", "stored"),
+    [
+        ("dyn", "dyn.conf"),
+        ("dyn.conf", "dyn.conf"),
+        ("", "hagezi_dyndns.conf"),
+        (" dyn ", "dyn.conf"),
+    ],
+)
+def test_add_appends_conf_only_when_missing(typed: str, stored: str) -> None:
+    new = envfile.add(BASE, "hagezi_dyndns", "https://example.com/d.txt", typed)
+    added = next(e for e in envfile.entries(new) if e.name == "hagezi_dyndns")
+    assert added.output == stored
+
+
+def test_edit_appends_conf_to_a_new_output() -> None:
+    new = envfile.edit(BASE, "oisd_big", output="oisd_two")
+    assert [e.output for e in envfile.entries(new) if e.name == "oisd_big"] == ["oisd_two.conf"]
