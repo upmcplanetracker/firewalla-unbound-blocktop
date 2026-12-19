@@ -20,6 +20,7 @@ NAMED = "02:00:00:00:00:01"  # renamed in the app
 LANONLY = "02:00:00:00:00:02"  # not renamed: Firewalla's .lan name
 DHCPONLY = "02:00:00:00:00:03"  # only a DHCP hostname
 BARE = "02:00:00:00:00:04"  # nothing known
+BONJOUR = "02:00:00:00:00:05"  # only a Bonjour name, and a local domain that is not a host name
 HOSTS = {
     NAMED: {
         "name": "Missy Pixel 8",
@@ -29,6 +30,7 @@ HOSTS = {
     },
     LANONLY: {"localDomain": "pihole1", "dhcpName": "pihole1", "bname": "Printer"},
     DHCPONLY: {"dnsmasq.dhcp.leaseName": "Nest-Cam"},
+    BONJOUR: {"localDomain": "den.tv", "bname": "Den TV", "bonjourName": "Den TV"},
 }
 
 
@@ -57,6 +59,15 @@ def test_names_priority_and_bonjour_ignored(make_env, fake_redis) -> None:  # ty
     }
     assert names[DHCPONLY].dhcp_name == "Nest-Cam"
     assert store.meta_get(conn, "names_status") == "ok"
+
+
+def test_bonjour_name_is_the_last_resort_before_the_mac(make_env, fake_redis) -> None:  # type: ignore[no-untyped-def]
+    fake_redis(HOSTS)
+    env = make_env(CLIENTS="on")
+    conn = seed(env, [BONJOUR, BARE])
+    names = store.client_names(conn)
+    assert clients.label(env.cfg, BONJOUR, names) == "Den TV"
+    assert clients.label(env.cfg, BARE, names) == BARE
 
 
 def test_custom_lan_suffix(make_env, fake_redis) -> None:  # type: ignore[no-untyped-def]
