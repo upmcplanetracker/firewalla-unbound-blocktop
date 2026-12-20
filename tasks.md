@@ -148,3 +148,10 @@ Done: v1 (§12/§14), v1.1 (§15), v1.2 (§16). Current: plan.md §18. Branch: `
 - [x] daemon: remove leftover `.list.tmp`
 - [x] tests, ruff/mypy, docs
 - [x] PRs → `main` (#60 here, firewalla-huge-blocklists#34)
+
+## §39 restart-proof query rate, edit recovery
+- [x] plan (§39)
+- [x] remote: `time.up`; store v8 `qstats.up`; `_deltas` by start time
+- [x] manage: `lm_edit_inflight`, resolve at start / before the next edit
+- [x] tests, ruff/mypy, docs
+- [x] PR → `main` (#61, stacked on #60)

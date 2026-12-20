@@ -28,6 +28,9 @@ from blocktop.remote import RemoteError
 log = logging.getLogger(__name__)
 
 STATUS_EVERY = 300  # seconds between background snapshots
+# A start-up check of an edit cut off by a restart that could not reach the Firewalla is
+# tried again after this long.
+INFLIGHT_RETRY = 60
 POLL_SECONDS = 0.3
 MAX_LOG_EVENTS = 3000  # per job; a run prints a few hundred lines
 SUDO_HINT = (
@@ -114,6 +117,11 @@ class ManageWorker:
         # step, or the job stays "running" and every later update coalesces into it.
         self._unfinished: tuple[int, bool, str] | None = None
         store.job_recover(conn, int(clock()))
+        # An edit whose outcome was never recorded (``lm_edit_inflight``: the process was
+        # killed around the swap): checked against the Firewalla's file when this is due.
+        self._inflight_at: float | None = (
+            0.0 if store.meta_get(conn, "lm_edit_inflight") is not None else None
+        )
 
     # ------------------------------------------------------------ loop
 
@@ -137,6 +145,12 @@ class ManageWorker:
             store.job_finish(self.conn, job_id, int(self.clock()), ok, result)
             self._unfinished = None
         now = int(self.clock())
+        if self._inflight_at is not None and now >= self._inflight_at:
+            try:
+                self._resolve_inflight(self.mgr.read_env())
+            except (ListMgrError, RemoteError) as exc:
+                self._inflight_at = now + INFLIGHT_RETRY
+                log.warning("manage: cannot check an edit cut off by a restart yet: %s", exc)
         job = store.job_claim(self.conn, now)
         if job is not None:
             self.execute(job)
@@ -215,6 +229,7 @@ class ManageWorker:
 
     def _edit(self, job: store.Job, p: dict[str, Any]) -> tuple[bool, dict[str, Any]]:
         text = self.mgr.read_env()
+        self._resolve_inflight(text)  # an older edit cut off by a restart: settle it first
         new = apply_op(text, p)
         if new == text:
             return True, {"changed": False, "message": "nothing to change"}
@@ -222,32 +237,30 @@ class ManageWorker:
         if applied is None and not store.meta_get(self.conn, "lm_dirty"):
             applied = envfile.sha(text)  # nothing pending now, so this file is what is live
             store.meta_set(self.conn, lm_applied_sha=applied)
+        name, new_sha = str(p.get("name", "")), envfile.sha(new)
+        # Kept only if this process dies before the outcome is known (the finally clears it):
+        # then the next start compares the Firewalla's file with new_sha.
+        store.meta_set(
+            self.conn, lm_edit_inflight=_dump({"job": job.id, "name": name, "sha": new_sha})
+        )
         try:
-            res = self.mgr.apply_env(envfile.sha(text), new)
-        except (ListMgrError, RemoteError):
-            # The swap may have happened with only its reply lost (SSH drop, timeout):
-            # then the edit is live and must show as pending, or it is never applied.
             try:
-                landed = envfile.sha(self.mgr.read_env()) == envfile.sha(new)
+                res = self.mgr.apply_env(envfile.sha(text), new)
             except (ListMgrError, RemoteError):
-                landed = False
-            if not landed:
-                raise
-            res = listmgr.ApplyResult(True, "saved (confirmed after a lost reply)")
+                # The swap may have happened with only its reply lost (SSH drop, timeout):
+                # then the edit is live and must show as pending, or it is never applied.
+                try:
+                    landed = envfile.sha(self.mgr.read_env()) == new_sha
+                except (ListMgrError, RemoteError):
+                    landed = False
+                if not landed:
+                    raise
+                res = listmgr.ApplyResult(True, "saved (confirmed after a lost reply)")
+            if res.ok:
+                self._mark_pending(new_sha, name, applied)
+        finally:
+            store.meta_set(self.conn, lm_edit_inflight=None)
         self.snapshot()
-        if res.ok:
-            # Pending only if the file now differs from what the last full update used: an
-            # edit and its undo (on, off) leave nothing to apply.
-            same = applied is not None and envfile.sha(new) == applied
-            if same:
-                store.meta_set(self.conn, lm_dirty=None, lm_dirty_names=None)
-            else:
-                names = self._dirty_names() | {str(p.get("name", ""))}
-                store.meta_set(
-                    self.conn,
-                    lm_dirty=int(self.clock()),
-                    lm_dirty_names=json.dumps(sorted(names)),
-                )
         out: dict[str, Any] = {
             "changed": res.ok,
             "message": res.message,
@@ -258,6 +271,47 @@ class ManageWorker:
             out["error"] = res.message
         self._event(job.id, "log", describe_edit(p))
         return res.ok, out
+
+    def _mark_pending(self, new_sha: str, name: str, applied: str | None) -> None:
+        """After a saved edit: pending only if the file now differs from what the last full
+        update used (an edit and its undo, on then off, leave nothing to apply)."""
+        if applied is not None and new_sha == applied:
+            store.meta_set(self.conn, lm_dirty=None, lm_dirty_names=None)
+        else:
+            names = self._dirty_names() | {name}
+            store.meta_set(
+                self.conn, lm_dirty=int(self.clock()), lm_dirty_names=json.dumps(sorted(names))
+            )
+
+    def _resolve_inflight(self, text: str) -> None:
+        """Settle an edit whose outcome a restart cut off (``lm_edit_inflight``), given the
+        Firewalla's current ``blocklists.env`` text.
+
+        ``job_recover`` already marked its job failed. If the file has the edit's hash, the
+        swap happened: the job becomes done and the edit pending, as if it had finished.
+        A hash, not re-applying the edit: "move" cannot tell "applied" from "not applied".
+        """
+        raw = store.meta_get(self.conn, "lm_edit_inflight")
+        self._inflight_at = None
+        if raw is None:
+            return
+        try:
+            mark = json.loads(raw)
+            job_id, name, sha = int(mark["job"]), str(mark["name"]), str(mark["sha"])
+        except (ValueError, KeyError, TypeError):
+            store.meta_set(self.conn, lm_edit_inflight=None)
+            return
+        now = int(self.clock())
+        with store.transaction(self.conn):
+            if envfile.sha(text) == sha:
+                self._mark_pending(sha, name, store.meta_get(self.conn, "lm_applied_sha"))
+                result = {"changed": True, "message": "saved (confirmed after a restart)"}
+                store.job_finish(self.conn, job_id, now, True, _dump(result))
+                log.info("manage: edit of %s (job %s) had landed before the restart", name, job_id)
+            else:
+                error = "interrupted by a restart; the edit did not reach the Firewalla"
+                store.job_finish(self.conn, job_id, now, False, _dump({"error": error}))
+            store.meta_set(self.conn, lm_edit_inflight=None)
 
     def _dirty_names(self) -> set[str]:
         """Lists edited since the last update that applied everything (``lm_dirty_names``)."""

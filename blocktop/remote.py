@@ -13,6 +13,7 @@ The ``prefix`` argv is ``ssh … user@host`` in production; tests substitute
 from __future__ import annotations
 
 import ipaddress
+import math
 import queue
 import re
 import shlex
@@ -404,11 +405,16 @@ class Remote:
         out = self._run(f"if test -f {path}; then head -c {MAX_ALLOW_BYTES} -- {path}; fi")
         return out.decode("utf-8", "replace")
 
-    def stats(self) -> tuple[int, int]:
-        """``(total.num.queries, total.num.cachehits)`` without resetting the counters."""
-        values = parse_stats(self._control("stats_noreset").decode("utf-8", "replace"))
+    def stats(self) -> tuple[int, int, float | None]:
+        """``(total.num.queries, total.num.cachehits, time.up)`` without resetting the counters.
+
+        ``time.up`` (seconds since Unbound started) tells a restart from a counter that only
+        grew; ``None`` if the output has no usable value.
+        """
+        text = self._control("stats_noreset").decode("utf-8", "replace")
+        values = parse_stats(text)
         try:
-            return values["total.num.queries"], values["total.num.cachehits"]
+            return values["total.num.queries"], values["total.num.cachehits"], parse_uptime(text)
         except KeyError as exc:
             raise RemoteError("stats", f"missing {exc.args[0]} in stats output") from exc
 
@@ -592,6 +598,19 @@ def parse_stats(text: str) -> dict[str, int]:
         if sep and value.isdigit():
             values[key] = int(value)
     return values
+
+
+def parse_uptime(text: str) -> float | None:
+    """``time.up`` from ``unbound-control stats`` output (e.g. ``1234.567890``), or ``None``."""
+    for line in text.splitlines():
+        key, sep, value = line.strip().partition("=")
+        if sep and key == "time.up":
+            try:
+                up = float(value)
+            except ValueError:
+                return None
+            return up if math.isfinite(up) and up >= 0 else None
+    return None
 
 
 def local_prefix() -> list[str]:

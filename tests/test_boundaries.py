@@ -1002,3 +1002,122 @@ def test_leftover_list_copy_is_removed_at_start(make_env) -> None:  # type: igno
     leftover.write_bytes(b"x" * 1024)
     pull.remove_stale_temp(env.cfg)
     assert not leftover.exists()
+
+
+# ------------------------------------------- edit cut off by a restart (§39)
+
+EDIT_NOW = 1_800_000_000
+
+
+def _toggle_job(conn, name: str = "oisd_big") -> int:  # type: ignore[no-untyped-def]
+    jid = store.job_enqueue(
+        conn,
+        "edit",
+        json.dumps({"op": "toggle", "name": name, "enabled": False}),
+        "",
+        source="tui",
+        now=EDIT_NOW,
+    )
+    assert jid is not None
+    return jid
+
+
+def _killed_mid_edit(env, fake, *, landed: bool):  # type: ignore[no-untyped-def]
+    """The database and file as a kill around the swap leaves them: job still running,
+    ``lm_edit_inflight`` set, the new file in place (``landed``) or not."""
+    conn = env.conn()
+    jid = _toggle_job(conn)
+    store.job_claim(conn, EDIT_NOW)
+    text = fake.env_file.read_text()
+    new = envfile.set_enabled(text, "oisd_big", False)
+    store.meta_set(conn, lm_applied_sha=envfile.sha(text))
+    if landed:
+        assert _mgr(env).apply_env(envfile.sha(text), new).ok
+    mark = {"job": jid, "name": "oisd_big", "sha": envfile.sha(new)}
+    store.meta_set(conn, lm_edit_inflight=json.dumps(mark))
+    return conn, jid
+
+
+def test_edit_marker_is_held_only_while_the_swap_runs(fake_lists, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    env, fake = fake_lists()
+    conn = env.conn()
+    w = manage.ManageWorker(env.cfg, conn, _mgr(env), clock=lambda: EDIT_NOW)
+    real = listmgr.ListManager.apply_env
+    seen: list[str | None] = []
+
+    def spy(self, base, new):  # type: ignore[no-untyped-def]
+        seen.append(store.meta_get(conn, "lm_edit_inflight"))
+        return real(self, base, new)
+
+    monkeypatch.setattr(listmgr.ListManager, "apply_env", spy)
+    jid = _toggle_job(conn)
+    w.step()
+    assert store.job_get(conn, jid).state == "done"  # type: ignore[union-attr]
+    mark = json.loads(seen[0] or "{}")
+    assert mark == {"job": jid, "name": "oisd_big", "sha": envfile.sha(fake.env_file.read_text())}
+    assert store.meta_get(conn, "lm_edit_inflight") is None
+
+
+def test_edit_that_landed_before_a_restart_is_done_and_pending(fake_lists) -> None:  # type: ignore[no-untyped-def]
+    """A restart between the swap and job_finish showed the edit as failed and not pending;
+    retrying was a no-op, so it stayed unapplied until some later update."""
+    env, fake = fake_lists()
+    conn, jid = _killed_mid_edit(env, fake, landed=True)
+    w = manage.ManageWorker(env.cfg, conn, _mgr(env), clock=lambda: EDIT_NOW + 30)
+    assert store.job_get(conn, jid).state == "failed"  # type: ignore[union-attr]
+    w.step()
+    job = store.job_get(conn, jid)
+    assert job is not None and job.state == "done"
+    assert "confirmed after a restart" in json.loads(job.result)["message"]
+    assert store.meta_get(conn, "lm_dirty")
+    assert json.loads(store.meta_get(conn, "lm_dirty_names") or "[]") == ["oisd_big"]
+    assert store.meta_get(conn, "lm_edit_inflight") is None
+
+
+def test_edit_that_never_landed_stays_failed(fake_lists) -> None:  # type: ignore[no-untyped-def]
+    env, fake = fake_lists()
+    before = fake.env_file.read_text()
+    conn, jid = _killed_mid_edit(env, fake, landed=False)
+    manage.ManageWorker(env.cfg, conn, _mgr(env), clock=lambda: EDIT_NOW + 30).step()
+    job = store.job_get(conn, jid)
+    assert job is not None and job.state == "failed"
+    assert "did not reach the Firewalla" in json.loads(job.result)["error"]
+    assert store.meta_get(conn, "lm_dirty") is None
+    assert fake.env_file.read_text() == before
+    assert store.meta_get(conn, "lm_edit_inflight") is None
+
+
+def test_edit_check_waits_for_the_firewalla(fake_lists, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    env, fake = fake_lists()
+    conn, jid = _killed_mid_edit(env, fake, landed=True)
+    mgr = _mgr(env)
+    clock = {"now": EDIT_NOW + 30}
+    w = manage.ManageWorker(env.cfg, conn, mgr, clock=lambda: clock["now"])
+    real = mgr.read_env
+
+    def down() -> str:
+        raise RemoteError("network", "no route to host")
+
+    monkeypatch.setattr(mgr, "read_env", down)
+    w.step()
+    assert store.meta_get(conn, "lm_edit_inflight") is not None  # kept, not guessed
+    monkeypatch.setattr(mgr, "read_env", real)
+    w.step()  # not due yet
+    assert store.meta_get(conn, "lm_edit_inflight") is not None
+    clock["now"] += manage.INFLIGHT_RETRY
+    w.step()
+    assert store.job_get(conn, jid).state == "done"  # type: ignore[union-attr]
+
+
+def test_next_edit_settles_an_older_cut_off_edit_first(fake_lists) -> None:  # type: ignore[no-untyped-def]
+    env, fake = fake_lists()
+    conn, jid = _killed_mid_edit(env, fake, landed=True)
+    w = manage.ManageWorker(env.cfg, conn, _mgr(env), clock=lambda: EDIT_NOW + 30)
+    w._inflight_at = None  # start-up check not reached yet
+    second = _toggle_job(conn, "hagezi_pro")
+    w.step()
+    assert store.job_get(conn, jid).state == "done"  # type: ignore[union-attr]
+    assert store.job_get(conn, second).state == "done"  # type: ignore[union-attr]
+    names = json.loads(store.meta_get(conn, "lm_dirty_names") or "[]")
+    assert names == ["hagezi_pro", "oisd_big"]
+    assert store.meta_get(conn, "lm_edit_inflight") is None
