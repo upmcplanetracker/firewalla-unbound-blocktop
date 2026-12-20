@@ -393,7 +393,9 @@ class EditScreen(ModalScreen["dict[str, str] | None"]):
             "check_url", {"url": f["url"]}, f"check {listmgr.mask_url(f['url'])}"
         )
         if jid is None:
-            self.query_one("#lm-check", Static).update(Text("database not ready", style="yellow"))
+            self.query_one("#lm-check", Static).update(
+                Text("database busy or not ready: try again", style="yellow")
+            )
             return
         self._check_job, self._check_started = jid, time.monotonic()
 

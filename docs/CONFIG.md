@@ -91,7 +91,7 @@ Which list blocked each domain. Built for [firewalla-huge-blocklists](https://gi
 | `LIST_MANAGE_WEB` | `off` | Also allow management in the web UI (no login: use an authenticating proxy) |
 | `LIST_SCRIPT` | `/home/pi/update_dns.sh` | Where the script is on the Firewalla |
 | `LIST_ENV_FILE` | `/home/pi/.firewalla/config/blocklists.env` | The list definitions file |
-| `LIST_UPDATE_TIMEOUT` | `900` | Seconds blocktop waits for one update run (`60`–`21600`); a normal update takes a few minutes. After that blocktop stops waiting, but the run keeps going on the Firewalla: the job says so, and the Lists status shows when it finishes |
+| `LIST_UPDATE_TIMEOUT` | `900` | Seconds blocktop waits for one update run (`60`–`21600`); a normal update takes a few minutes. After that blocktop stops waiting (also while the run is still printing), but the run keeps going on the Firewalla and still logs to `/var/log/unbound_update.log` to the end: the job says so, and the Lists status shows when it finishes |
 | `LIST_ENV_BACKUPS` | `10` | `blocklists.env.bak.<epoch>` copies kept (`1`–`100`) |
 
 ## Clients
@@ -209,7 +209,7 @@ The header's `next:` is the next scheduled pull with a countdown, e.g. `next: 11
 | `g` | Group by site / flat list of full domains |
 | `Enter` | On a site row: expand or collapse it. On a domain row: drill down: per-window counts, 24 h hourly sparkline, matching blocklist zone, query types, clients (`CLIENTS=on`), allow commands. On a client row: name, MAC, IPs, network, per-window counts and its top blocked domains (Enter on one drills down) |
 | Drill-down: `a` | Copy the allow commands (OSC 52). See [Allowing a domain](FIREWALLA.md#allowing-a-domain) |
-| `p` / `e` / `?` / `q` | Pause · export CSV+JSON of Domains/Clients/TLDs/New/Lists to `/data/db/exports` · help · quit |
+| `p` / `e` / `?` / `q` | Pause · export CSV+JSON of Domains/Clients/TLDs/New/Lists to `/data/db/exports` (`blocktop-<view>-<local time><UTC offset>`, so the repeated hour when DST ends never reuses a name) · help · quit |
 | Live window: `f` / `/` / `Esc` | Follow off / on · filter · back |
 | Drill-down, client and help screens: `Esc` (or `q`) | Exit, back to the screen underneath (shown as `esc Exit` in the footer) |
 

@@ -32,6 +32,14 @@ SCHEMA = 1  # the script's JSON "schema"; a higher number means a newer, unknown
 PROGRESS_PREFIX = "##PROGRESS "
 SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 MAX_ENV_BYTES = 256 * 1024
+# --check-url: blocktop waits CHECK_TIMEOUT seconds; the script is told to give up well before
+# (CHECK_TRIES attempts of CHECK_PER_TRY seconds, CHECK_DELAY apart). With the script's own
+# defaults (3 x 600 s) it kept downloading on the Firewalla after blocktop gave up, and a retry
+# started a second download beside it. Scripts before 3.2.6 ignore CHECK_MAX_TIME.
+CHECK_TIMEOUT = 180
+CHECK_TRIES = 2
+CHECK_DELAY = 5
+CHECK_PER_TRY = (CHECK_TIMEOUT - 30 - (CHECK_TRIES - 1) * CHECK_DELAY) // CHECK_TRIES
 
 
 class ListMgrError(Exception):
@@ -136,6 +144,10 @@ class ApplyResult:
 
 
 def _load(raw: bytes | str, what: str) -> dict[str, Any]:
+    if isinstance(raw, bytes):
+        # json.loads(bytes) raises on invalid UTF-8; a byte from blocklists.env (a Latin-1
+        # comment shows up as a description) must not make the whole reply unreadable.
+        raw = raw.decode("utf-8", "replace")
     try:
         data = json.loads(raw)
     except (ValueError, TypeError) as exc:
@@ -286,7 +298,7 @@ class ListManager:
             raise ListMgrError(f"cannot read {self.cfg.list_env_file}: {err[-120:]}")
         if len(out) > MAX_ENV_BYTES:
             raise ListMgrError("blocklists.env is unexpectedly large")
-        return out.decode("utf-8", "replace")
+        return envfile.decode(out)
 
     def check_url(self, url: str) -> UrlCheck:
         """Download-and-classify a URL on the Firewalla without installing anything.
@@ -296,8 +308,11 @@ class ListManager:
         problem = envfile.check_fields("x", url, "x.conf")
         if problem and problem.startswith("url"):
             raise ListMgrError(problem)
-        cmd = f'IFS= read -r u; exec {self._script} --check-url "$u"'
-        rc, out, err = self.remote.run_rc(cmd, data=(url + "\n").encode(), timeout=180)
+        limits = (
+            f"CHECK_MAX_TIME={CHECK_PER_TRY} MAX_RETRIES={CHECK_TRIES} RETRY_DELAY={CHECK_DELAY}"
+        )
+        cmd = f'IFS= read -r u; {limits} exec {self._script} --check-url "$u"'
+        rc, out, err = self.remote.run_rc(cmd, data=(url + "\n").encode(), timeout=CHECK_TIMEOUT)
         if rc not in (0, 2):
             raise ListMgrError(f"check failed (exit {rc}): {err[-200:]}")
         return parse_check_url(out)
@@ -313,7 +328,7 @@ class ListManager:
         """
         if not SHA_RE.fullmatch(base_sha):
             raise ListMgrError("bad base hash")
-        data = new_text.encode("utf-8")
+        data = envfile.encode(new_text)
         if len(data) > MAX_ENV_BYTES:
             raise ListMgrError("blocklists.env would be unexpectedly large")
         tmp = shlex.quote(f"{self.cfg.list_env_file}.new.{uuid.uuid4().hex[:12]}")

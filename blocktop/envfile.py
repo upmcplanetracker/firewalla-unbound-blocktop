@@ -37,9 +37,26 @@ class Entry:
     enabled: bool
 
 
+# How the file's bytes become text and back. ``surrogateescape`` keeps bytes that are not
+# UTF-8 (a Latin-1 comment from another editor) as they are, so the text round-trips exactly
+# and :func:`sha` equals the Firewalla's ``sha256sum``; with ``replace`` the hashes never
+# matched and every edit failed as "changed on the Firewalla".
+ENCODING, ERRORS = "utf-8", "surrogateescape"
+
+
+def decode(raw: bytes) -> str:
+    """The file's text (exact: see :data:`ERRORS`)."""
+    return raw.decode(ENCODING, ERRORS)
+
+
+def encode(text: str) -> bytes:
+    """The bytes to write back for ``text`` (inverse of :func:`decode`)."""
+    return text.encode(ENCODING, ERRORS)
+
+
 def sha(text: str) -> str:
-    """Content hash used for compare-and-swap before writing."""
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+    """Content hash used for compare-and-swap before writing (of the file's exact bytes)."""
+    return hashlib.sha256(encode(text)).hexdigest()
 
 
 def _split(text: str) -> list[str]:

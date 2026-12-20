@@ -645,7 +645,7 @@ class LiveScreen(Screen[None]):
         if not self._bt_pull_cooldown.ready():
             return
         if not self.reader.request_pull("manual"):
-            self.notify("database not initialised yet", severity="warning")
+            self.notify("database busy or not initialised yet: try again", severity="warning")
             return
         self.notify("pull requested")
 
@@ -1390,7 +1390,9 @@ class BlocktopApp(App[None]):
         if self._bt_pull_timer is not None or not self._bt_pull_cooldown.ready():
             return
         if not self.reader.request_pull("manual"):
-            self.notify("database not initialised yet: is the daemon running?", severity="warning")
+            self.notify(
+                "database busy or not initialised yet: is the daemon running?", severity="warning"
+            )
             return
         st = self.reader.status()
         self._bt_pull_base = (st.last_attempt, st.last_success)
@@ -1639,7 +1641,7 @@ class BlocktopApp(App[None]):
     ) -> int | None:
         jid = self.reader.queue_job(kind, params, detail, source=self.surface)
         if jid is None:
-            self.notify("could not queue the job (database not ready or already running)",
+            self.notify("could not queue the job (database busy or not ready, or already running)",
                         severity="warning")  # fmt: skip
             return None
         self._lm_jobs[jid] = (detail, op)
@@ -1882,8 +1884,7 @@ class BlocktopApp(App[None]):
         out_dir = self.cfg.export_dir
         try:
             out_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-            stamp = datetime.now(self.cfg.tz).strftime("%Y%m%d-%H%M%S")
-            base = out_dir / f"blocktop-{self.view}-{stamp}"
+            base = out_dir / f"blocktop-{self.view}-{export_stamp(self.reader.now(), self.cfg.tz)}"
             records = [
                 {"window": key, "rank": i, "name": name, "count": n}
                 for key, rows in self._bt_rows.items()
@@ -1898,6 +1899,12 @@ class BlocktopApp(App[None]):
             self.notify(f"export failed: {exc.strerror}", severity="error")
             return
         self.notify(f"exported {base.name}.csv/.json")
+
+
+def export_stamp(ts: int, tz: ZoneInfo) -> str:
+    """Local time for export file names, with its UTC offset: without it, the hour repeated
+    when DST ends gave the same name twice and the later export overwrote the earlier one."""
+    return datetime.fromtimestamp(ts, tz).strftime("%Y%m%d-%H%M%S%z")
 
 
 def run(cfg: Config, surface: str = "tui") -> None:
