@@ -606,3 +606,22 @@ Each finding gets a test that fails before the fix (blocktop `tests/test_boundar
 
 ### Docs
 CONFIG.md (`LIST_UPDATE_TIMEOUT`, export names), BLOCKLISTS.md / FIREWALLA.md (check-url limits) here; CONFIGURATION.md (number settings, `CHECK_MAX_TIME`, log file) in the other repo.
+
+## 39. Restart-proof query rate and edit recovery (2026-12-20)
+Branch `fix/qstats-uptime-edit-recovery`. The two items §38 left open.
+
+### Unbound restart detection (qstats)
+- Today a restart is assumed only when a counter goes down. If Unbound restarted and has already counted more than at the previous sample, the delta `q1 - q0` silently drops everything counted before the restart.
+- `unbound-control stats_noreset` also prints `time.up` (seconds since start, with decimals; `parse_stats` drops it because it keeps whole numbers only). Store it per sample: schema v8 adds `qstats.up REAL` (NULL for old rows, `ALTER TABLE … ADD COLUMN`).
+- Restart test: Unbound's start time (`ts - up`) moved forward by more than `RESTART_SLACK` (60 s: sampling latency; the Firewalla/host clock offset cancels out). Then the interval counts `q1` (queries since the restart). Without `up` on either sample, the old "counter went down" rule applies.
+- Not recoverable by any means: queries between the previous sample and the restart (Unbound loses them).
+
+### Edit cut off by a restart
+- Before the swap, `_edit` records `lm_edit_inflight` = `{job, name, sha}` (the new file's hash) in `meta`; cleared when the edit's outcome is known (also on an ordinary failure).
+- Found at worker start (a kill skipped the clear): the job was already marked failed by `job_recover`. The worker re-reads `blocklists.env`: equal hash → the edit landed: job `done` ("saved; confirmed after a restart") and pending marked, exactly as a normal edit. Otherwise the job stays failed, saying the edit did not reach the Firewalla.
+- A hash, not re-applying the edit: "move" is not repeatable, so "already applied" can't be told from "never applied" that way.
+- If the Firewalla can't be reached at start, the check is retried every `INFLIGHT_RETRY` (60 s); a new edit resolves it first with the text it reads anyway, so a marker is never overwritten unresolved.
+- Not attempted: comparing the live file with the last applied one in general (hand edits). A cron run applies the file without blocktop knowing, so that would show "pending" falsely after every cron run.
+
+### Tests
+Uptime parsing, restart with a higher counter, old rows without `up`, migration v7→v8; edit landed then killed → done + pending; not landed → failed; Firewalla unreachable at start → resolved later; a new edit resolves an old marker first.
