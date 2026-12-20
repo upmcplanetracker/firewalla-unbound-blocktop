@@ -116,11 +116,12 @@ class Env:
             clock=self.clock,
         )
 
-    def set_stats(self, queries: int, cachehits: int) -> None:
-        """What the fake ``unbound-control stats_noreset`` prints next."""
+    def set_stats(self, queries: int, cachehits: int, up: float | None = None) -> None:
+        """What the fake ``unbound-control stats_noreset`` prints next (``up``: time.up)."""
+        uptime = f"time.up={up:.6f}\n" if up is not None else ""
         (self.unbound_dir / "stats").write_text(
             f"thread0.num.queries={queries}\ntotal.num.queries={queries}\n"
-            f"total.num.cachehits={cachehits}\ntotal.requestlist.avg=0.5\n"
+            f"total.num.cachehits={cachehits}\ntotal.requestlist.avg=0.5\n{uptime}"
         )
 
     def reopen_fails(self) -> None:

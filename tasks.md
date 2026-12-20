@@ -151,7 +151,7 @@ Done: v1 (§12/§14), v1.1 (§15), v1.2 (§16). Current: plan.md §18. Branch: `
 
 ## §39 restart-proof query rate, edit recovery
 - [x] plan (§39)
-- [ ] remote: `time.up`; store v8 `qstats.up`; `_deltas` by start time
-- [ ] manage: `lm_edit_inflight`, resolve at start / before the next edit
-- [ ] tests, ruff/mypy, docs
+- [x] remote: `time.up`; store v8 `qstats.up`; `_deltas` by start time
+- [x] manage: `lm_edit_inflight`, resolve at start / before the next edit
+- [x] tests, ruff/mypy, docs
 - [ ] PR → `main`

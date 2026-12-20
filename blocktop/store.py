@@ -22,7 +22,10 @@ from blocktop.attribute import Attributor
 from blocktop.parse import Event
 from blocktop.sites import site_of
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
+# Two samples whose Unbound start time (sample time - uptime) differs by more than this are
+# either side of a restart. Covers sampling latency; the Firewalla/host clock offset cancels.
+RESTART_SLACK = 60
 LIVE_KEEP_SECONDS = 24 * 3600
 ACL_KEEP_SECONDS = 3 * 3600  # raw dnsmasq ACL rows: only needed until the blocks are joined
 ACL_MAX_KEEP_SECONDS = 2 * 86400  # … but never longer, even if Unbound pulls keep failing
@@ -112,6 +115,7 @@ CREATE TABLE IF NOT EXISTS qstats(
     ts        INTEGER NOT NULL,
     queries   INTEGER NOT NULL,
     cachehits INTEGER NOT NULL,
+    up        REAL,                     -- Unbound's time.up at the sample (v8; NULL before)
     PRIMARY KEY(source, ts)
 ) WITHOUT ROWID;
 -- First/last block per domain within retention (Newly blocked view).
@@ -242,6 +246,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
     v5 adds the Firewalla name columns to ``clients`` (filled by the next ACL poll).
     v6 drops placeholder MACs (``ff:ff:…``) from ``clients``: they were never one device.
     v7 adds ``manage_jobs`` and ``manage_events`` (created by the schema script).
+    v8 adds ``qstats.up`` (Unbound's uptime per sample; old rows keep NULL).
     """
     row = conn.execute("SELECT v FROM meta WHERE k='schema_version'").fetchone()
     version = int(row[0]) if row else 0
@@ -266,6 +271,10 @@ def _migrate(conn: sqlite3.Connection) -> None:
                 "UPDATE domains SET zone = COALESCE((SELECT h.zone FROM hits h"
                 " WHERE h.domain = domains.domain ORDER BY h.bucket DESC LIMIT 1), '')"
             )
+        if version and version < 8:
+            cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(qstats)")}
+            if "up" not in cols:
+                conn.execute("ALTER TABLE qstats ADD COLUMN up REAL")
         if version and version < 6:
             conn.execute(
                 "DELETE FROM clients WHERE mac IN ('ff:ff:ff:ff:ff:ff', '00:00:00:00:00:00')"
@@ -701,12 +710,18 @@ def domain_total(conn: sqlite3.Connection, domain: str, since: int) -> int:
 
 
 def qstats_add(
-    conn: sqlite3.Connection, source: str, ts: int, queries: int, cachehits: int
+    conn: sqlite3.Connection,
+    source: str,
+    ts: int,
+    queries: int,
+    cachehits: int,
+    *,
+    up: float | None = None,
 ) -> None:
-    """Store one ``unbound-control stats_noreset`` sample."""
+    """Store one ``unbound-control stats_noreset`` sample (``up``: Unbound's ``time.up``)."""
     conn.execute(
-        "INSERT OR REPLACE INTO qstats(source, ts, queries, cachehits) VALUES(?,?,?,?)",
-        (source, ts, queries, cachehits),
+        "INSERT OR REPLACE INTO qstats(source, ts, queries, cachehits, up) VALUES(?,?,?,?,?)",
+        (source, ts, queries, cachehits, up),
     )
 
 
@@ -754,27 +769,46 @@ class QueryStats:
         return self.est_queries * 60 / self.span if self.span > 0 else 0.0
 
 
-def _deltas(samples: Sequence[tuple[int, int, int]]) -> tuple[int, int]:
-    """Sum counter increases; a value lower than its predecessor is an Unbound restart."""
+def restarted(t0: int, up0: float | None, t1: int, up1: float | None) -> bool | None:
+    """Did Unbound restart between two samples? ``None`` if either has no uptime.
+
+    Unbound started at ``t - up``; a start time that moved forward means a new process.
+    """
+    if up0 is None or up1 is None:
+        return None
+    return (t1 - up1) - (t0 - up0) > RESTART_SLACK
+
+
+def _deltas(samples: Sequence[tuple[int, int, int, float | None]]) -> tuple[int, int]:
+    """Sum counter increases between samples. After an Unbound restart the counters start
+    from zero, so the later sample's value is the increase. A restart is known from the
+    uptime; for samples without one (before v8), from a counter that went down.
+    """
     queries = hits = 0
-    for (_, q0, h0), (_, q1, h1) in itertools.pairwise(samples):
-        queries += q1 - q0 if q1 >= q0 else q1
-        hits += h1 - h0 if h1 >= h0 else h1
+    for (t0, q0, h0, up0), (t1, q1, h1, up1) in itertools.pairwise(samples):
+        restart = restarted(t0, up0, t1, up1)
+        if restart is None:
+            restart = q1 < q0 or h1 < h0
+        queries += q1 if restart else q1 - q0
+        hits += h1 if restart else h1 - h0
     return queries, hits
 
 
 def query_stats(conn: sqlite3.Connection, since: int, source: str) -> QueryStats | None:
     """Query totals from the last sample before ``since`` to the newest; ``None`` if < 2."""
     before = conn.execute(
-        "SELECT ts, queries, cachehits FROM qstats WHERE source=? AND ts < ?"
+        "SELECT ts, queries, cachehits, up FROM qstats WHERE source=? AND ts < ?"
         " ORDER BY ts DESC LIMIT 1",
         (source, since),
     ).fetchall()
     inside = conn.execute(
-        "SELECT ts, queries, cachehits FROM qstats WHERE source=? AND ts >= ? ORDER BY ts",
+        "SELECT ts, queries, cachehits, up FROM qstats WHERE source=? AND ts >= ? ORDER BY ts",
         (source, since),
     ).fetchall()
-    samples = [(int(t), int(q), int(h)) for t, q, h in [*before, *inside]]
+    samples = [
+        (int(t), int(q), int(h), None if up is None else float(up))
+        for t, q, h, up in [*before, *inside]
+    ]
     if len(samples) < 2:
         return None
     queries, hits = _deltas(samples)

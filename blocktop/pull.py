@@ -359,7 +359,7 @@ class Puller:
         """Store an ``unbound-control stats_noreset`` sample; never fails the pull itself."""
         ts = self._now()
         try:
-            queries, cachehits = self.remote.stats()
+            queries, cachehits, up = self.remote.stats()
         except RemoteError as exc:
             if exc.kind in CONNECTIVITY_KINDS:
                 raise
@@ -369,7 +369,7 @@ class Puller:
             store.meta_set(self.conn, qstats_status=status)
             return
         with store.transaction(self.conn):
-            store.qstats_add(self.conn, self.cfg.source, ts, queries, cachehits)
+            store.qstats_add(self.conn, self.cfg.source, ts, queries, cachehits, up=up)
             store.meta_set(self.conn, qstats_status="ok")
 
     def _index_lists(self) -> None:

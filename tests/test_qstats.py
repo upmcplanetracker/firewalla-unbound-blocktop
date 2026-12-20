@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from blocktop import store
-from blocktop.remote import Remote, RemoteError, local_prefix, parse_stats
+from blocktop.remote import Remote, RemoteError, local_prefix, parse_stats, parse_uptime
 from tests.conftest import T0, block_line
 
 
@@ -102,3 +102,66 @@ def test_prune_removes_old_stats_and_raw(make_env) -> None:  # type: ignore[no-u
     env.puller(conn).pull()
     deleted = store.prune(conn, T0 + 86400, T0 + 86400)
     assert deleted["qstats"] == 1 and deleted["raw_blocks"] == 1 and deleted["domains"] == 1
+
+
+# ------------------------------------------------- restarts from Unbound's uptime (§39)
+
+
+def test_parse_uptime() -> None:
+    assert parse_uptime("total.num.queries=5\ntime.up=1234.567890\n") == pytest.approx(1234.56789)
+    assert parse_uptime("time.up=nan\n") is None
+    assert parse_uptime("time.up=-3\n") is None
+    assert parse_uptime("time.up=soon\n") is None
+    assert parse_uptime("total.num.queries=5\n") is None
+
+
+def test_restart_with_a_higher_counter_is_detected(make_env) -> None:  # type: ignore[no-untyped-def]
+    """Unbound restarted and has already counted more than at the previous sample: the
+    plain difference (6000 - 5000) dropped the 6000 queries counted since the restart."""
+    env = make_env()
+    conn = env.conn()
+    store.qstats_add(conn, "firewalla", T0, 5000, 10, up=1000.0)
+    store.qstats_add(conn, "firewalla", T0 + 3600, 6000, 50, up=600.0)  # started at T0+3000
+    qs = store.query_stats(conn, 0, "firewalla")
+    assert qs is not None and (qs.queries, qs.cachehits) == (6000, 50)
+
+
+def test_no_restart_when_uptime_kept_growing(make_env) -> None:  # type: ignore[no-untyped-def]
+    env = make_env()
+    conn = env.conn()
+    store.qstats_add(conn, "firewalla", T0, 5000, 10, up=1000.0)
+    store.qstats_add(conn, "firewalla", T0 + 3600, 6000, 50, up=4602.5)  # sampling latency
+    qs = store.query_stats(conn, 0, "firewalla")
+    assert qs is not None and (qs.queries, qs.cachehits) == (1000, 40)
+
+
+def test_samples_without_uptime_use_the_counter_rule(make_env) -> None:  # type: ignore[no-untyped-def]
+    """Rows from before v8 (and one side missing ``up``) keep the old rule."""
+    env = make_env()
+    conn = env.conn()
+    store.qstats_add(conn, "firewalla", T0, 5000, 10)
+    store.qstats_add(conn, "firewalla", T0 + 60, 40, 4, up=30.0)
+    store.qstats_add(conn, "firewalla", T0 + 120, 100, 9, up=90.0)
+    qs = store.query_stats(conn, 0, "firewalla")
+    assert qs is not None and (qs.queries, qs.cachehits) == (40 + 60, 4 + 5)
+
+
+def test_pull_stores_the_uptime(make_env) -> None:  # type: ignore[no-untyped-def]
+    env = make_env()
+    conn = env.conn()
+    env.set_stats(1000, 100, up=1234.5)
+    env.puller(conn).pull()
+    assert conn.execute("SELECT up FROM qstats").fetchone()[0] == pytest.approx(1234.5)
+
+
+def test_v7_database_gets_the_uptime_column(make_env) -> None:  # type: ignore[no-untyped-def]
+    env = make_env()
+    conn = env.conn()
+    store.qstats_add(conn, "firewalla", T0, 5000, 10)
+    conn.execute("ALTER TABLE qstats DROP COLUMN up")
+    store.meta_set(conn, schema_version=7)
+    conn.close()
+    conn = env.conn()
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(qstats)")}
+    assert "up" in cols and store.meta_get(conn, "schema_version") == str(store.SCHEMA_VERSION)
+    assert conn.execute("SELECT queries, up FROM qstats").fetchone() == (5000, None)
