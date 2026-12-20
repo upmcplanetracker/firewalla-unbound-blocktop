@@ -18,13 +18,27 @@ import stat
 import threading
 from collections import namedtuple
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 
-from blocktop import acl, alerts, allow, clients, config, envfile, listmgr, lists, manage, store
+from blocktop import (
+    acl,
+    alerts,
+    allow,
+    clients,
+    config,
+    envfile,
+    listmgr,
+    lists,
+    manage,
+    pull,
+    store,
+)
 from blocktop.daemon import WATCHDOG_TIMEOUTS, Daemon, Watchdog
 from blocktop.pull import MAX_CLOCK_SKEW_SECONDS, DiskLowError, reconcile_mirrors
 from blocktop.remote import Remote, RemoteError, local_prefix
+from blocktop.ui import app, data
 from tests.conftest import SAMPLE, T0, acl_line, block_line
 
 MAC1 = "02:00:00:00:00:01"
@@ -825,4 +839,166 @@ def test_leftover_heal_file_is_removed_at_start(make_env) -> None:  # type: igno
     leftover = env.cfg.log_dir / "blocks-1797350000-42.log.heal"
     leftover.write_bytes(b"x" * 10)
     reconcile_mirrors(conn, env.cfg.log_dir)
+    assert not leftover.exists()
+
+
+# ------------------------------------------------------------------ round 3 (§38)
+
+
+def test_env_file_with_non_utf8_bytes_can_still_be_edited(fake_lists) -> None:  # type: ignore[no-untyped-def]
+    """A Latin-1 byte (an editor on another machine) made the compare-and-swap hash differ
+    from the file's, so every edit failed with "changed on the Firewalla", forever."""
+    env, fake = fake_lists()
+    conn = env.conn()
+    w = manage.ManageWorker(env.cfg, conn, _mgr(env), clock=lambda: 1_800_000_000)
+    raw = fake.env_file.read_bytes().replace(b"# oisd\n", b"# oisd caf\xe9 list\n")
+    fake.env_file.write_bytes(raw)
+    jid = store.job_enqueue(
+        conn,
+        "edit",
+        json.dumps({"op": "toggle", "name": "oisd_big", "enabled": False}),
+        "",
+        source="tui",
+        now=1_800_000_000,
+    )
+    w.step()
+    job = store.job_get(conn, jid)
+    assert job is not None and job.state == "done", job.result
+    # Only the toggled line changed; the byte blocktop cannot decode is written back as is.
+    assert fake.env_file.read_bytes() == raw.replace(b"\noisd_big|", b"\n# oisd_big|")
+
+
+def test_script_json_with_non_utf8_bytes_is_still_read() -> None:
+    """``json.loads`` raises on invalid UTF-8 (a Latin-1 comment reaches --list-env as a
+    description); that was reported as "not JSON" and list management stopped working."""
+    raw = (
+        b'{"schema":1,"ok":true,"file":"x","lines":[{"line":1,"kind":"list","name":"a",'
+        b'"url":"https://example.com/a","output":"a.conf","description":"caf\xe9"}]}'
+    )
+    (line,) = listmgr.parse_list_env(raw)
+    assert line.name == "a" and line.description.startswith("caf")
+
+
+def test_check_url_ends_inside_its_timeout(fake_lists, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    """The script's own limit (3 x 600 s) outlived blocktop's 180 s: the check went on
+    downloading on the Firewalla, and a retry started a second one."""
+    env, _ = fake_lists()
+    seen: list[tuple[str, float | None]] = []
+    real = Remote.run_rc
+
+    def spy(self, cmd, data=None, timeout=None):  # type: ignore[no-untyped-def]
+        seen.append((cmd, timeout))
+        return real(self, cmd, data=data, timeout=timeout)
+
+    monkeypatch.setattr(Remote, "run_rc", spy)
+    assert _mgr(env).check_url("https://example.com/list.txt").ok
+    cmd, timeout = seen[-1]
+    per = int(cmd.split("CHECK_MAX_TIME=")[1].split()[0])
+    tries = int(cmd.split("MAX_RETRIES=")[1].split()[0])
+    delay = int(cmd.split("RETRY_DELAY=")[1].split()[0])
+    assert timeout is not None and tries * per + (tries - 1) * delay < timeout
+
+
+def test_stream_timeout_fires_while_output_keeps_coming(make_env) -> None:  # type: ignore[no-untyped-def]
+    """The deadline was only checked after 0.5 s of silence: a run that kept printing was
+    never stopped by LIST_UPDATE_TIMEOUT."""
+    env = make_env()
+    remote = Remote(env.cfg, local_prefix())
+    with pytest.raises(RemoteError) as exc:
+        remote.stream("for i in $(seq 1 60); do echo tick; sleep 0.1; done", 1.0, lambda *_: None)
+    assert exc.value.kind == "timeout"
+
+
+class RotatesWhileReadingDot1(Remote):
+    """Firewalla rotates again (``.1`` → ``.2``, current → ``.1``) while ``.1`` is read."""
+
+    def __init__(self, cfg, env) -> None:  # type: ignore[no-untyped-def]
+        super().__init__(cfg, local_prefix())
+        self.env, self.done = env, False
+
+    def read_acl(self, suffix, inode, offset, length, out) -> None:  # type: ignore[no-untyped-def]
+        if suffix == ".1" and not self.done:
+            self.done = True
+            self.env.acl_rotate()
+        super().read_acl(suffix, inode, offset, length, out)
+
+
+def test_acl_dot1_rotated_mid_read_is_recovered_not_skipped(make_env) -> None:  # type: ignore[no-untyped-def]
+    """The poll moved its position to the current file before stopping, so the unread rest
+    of ``.1`` was skipped with no gap recorded."""
+    env = make_env(CLIENTS="on")
+    conn = env.conn()
+    env.puller(conn)
+    env.clock.now = T0 + 10
+    env.acl_append(acl_line(T0, "a.example", MAC1))
+    _acl_poll(env, conn)
+    env.acl_append(acl_line(T0 + 11, "lost.example", MAC1))
+    env.acl_rotate()  # the file we read is .1 now
+    env.acl_append(acl_line(T0 + 12, "b.example", MAC1))
+    env.clock.now = T0 + 20
+    acl.poll(conn, RotatesWhileReadingDot1(env.cfg, env), env.cfg, int(env.clock.now))
+    _gzip_dot2(env, T0 + 21)  # and Firewalla compresses it
+    env.acl_append(acl_line(T0 + 22, "c.example", MAC1))
+    env.clock.now = T0 + 30
+    stats = _acl_poll(env, conn)
+    assert not stats.gap
+    assert set(_acl_rows(conn)) == {"a.example", "lost.example", "b.example", "c.example"}
+    assert store.meta_get(conn, "acl_gaps") is None
+
+
+def test_acl_corrupt_archive_leaves_the_gap_open(make_env) -> None:  # type: ignore[no-untyped-def]
+    """``zcat | head`` hid zcat's failure: a truncated or corrupt ``.N.gz`` (one logrotate
+    is still writing) was taken as complete and the gap declared closed."""
+    env = make_env(CLIENTS="on")
+    conn = env.conn()
+    env.puller(conn)
+    env.clock.now = T0 + 10
+    env.acl_append(acl_line(T0, "a.example", MAC1))
+    _acl_poll(env, conn)
+    env.acl_append(acl_line(T0 + 11, "lost.example", MAC1))
+    env.acl_copytruncate()
+    env.acl_append(acl_line(T0 + 12, "lost2.example", MAC1))
+    env.acl_copytruncate()
+    _gzip_dot2(env, T0 + 20)
+    gz = env.acl.with_name(env.acl.name + ".2.gz")
+    gz.write_bytes(gz.read_bytes()[:-12])  # cut short: no CRC/size trailer
+    os.utime(gz, (T0 + 20, T0 + 20))
+    env.clock.now = T0 + 30
+    assert _acl_poll(env, conn).gap
+    assert store.meta_get(conn, "acl_gaps") == "1"
+
+
+def test_busy_database_does_not_crash_the_ui(make_env, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    """Indexing a large list holds the write lock for longer than the busy timeout; ``r``,
+    follow mode or a list action then raised "database is locked" and the TUI exited."""
+    env = make_env(LIST_MANAGE="on")
+    conn = env.conn()
+    monkeypatch.setattr(data, "WRITE_BUSY_MS", 100)
+    holder = sqlite3.connect(env.cfg.db_path, isolation_level=None)
+    holder.execute("BEGIN IMMEDIATE")
+    try:
+        reader = data.Reader(env.cfg)
+        assert reader.queue_job("refresh", {}, "refresh") is None
+        assert reader.request_pull("manual") is False
+    finally:
+        holder.execute("ROLLBACK")
+        holder.close()
+    assert reader.queue_job("refresh", {}, "refresh") is not None  # fine once it is free
+    conn.close()
+
+
+def test_export_names_differ_in_the_repeated_dst_hour() -> None:
+    """01:30:00 EDT and 01:30:00 EST (one hour apart) gave the same file name."""
+    tz = ZoneInfo("America/New_York")
+    first = 1_793_511_000  # 2026-11-01 01:30:00 EDT
+    assert app.export_stamp(first, tz) != app.export_stamp(first + 3600, tz)
+
+
+def test_leftover_list_copy_is_removed_at_start(make_env) -> None:  # type: ignore[no-untyped-def]
+    """A kill mid-index left ``.list.tmp`` (up to LIST_MAX_MB) in the database volume."""
+    env = make_env()
+    leftover = env.cfg.db_path.parent / pull.LIST_TMP_NAME
+    leftover.parent.mkdir(parents=True, exist_ok=True)
+    leftover.write_bytes(b"x" * 1024)
+    pull.remove_stale_temp(env.cfg)
     assert not leftover.exists()

@@ -10,6 +10,7 @@ from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
+from typing import TypeVar
 from zoneinfo import ZoneInfo
 
 from rich.text import Text
@@ -17,6 +18,12 @@ from rich.text import Text
 from blocktop import listmgr, store
 from blocktop.config import Config
 from blocktop.windows import Window, human_span, windows
+
+# Busy timeout of the UI's short write connections (queueing a job, requesting a pull). The
+# daemon can hold the write lock for longer (indexing a large list): the write is then not
+# made, and the caller tells the user, instead of the exception ending the TUI.
+WRITE_BUSY_MS = 5000
+_W = TypeVar("_W")
 
 STATUS_STYLE = {
     "ok": "green",
@@ -437,21 +444,35 @@ class Reader:
             status, lines = None, []
         return ManageSnapshot(at, status, lines, meta.get("lm_error"))
 
+    def _write(self, fn: Callable[[sqlite3.Connection], _W]) -> _W | None:
+        """Run ``fn`` on a short-lived writable connection; ``None`` if the database does not
+        exist yet or stays locked longer than :data:`WRITE_BUSY_MS`."""
+        if not self.cfg.db_path.exists():
+            return None
+        try:
+            conn = sqlite3.connect(
+                self.cfg.db_path, isolation_level=None, timeout=WRITE_BUSY_MS / 1000
+            )
+        except sqlite3.Error:
+            return None
+        try:
+            conn.execute(f"PRAGMA busy_timeout={int(WRITE_BUSY_MS)}")
+            return fn(conn)
+        except sqlite3.OperationalError:  # "database is locked" (a long daemon write)
+            return None
+        finally:
+            conn.close()
+
     def queue_job(
         self, kind: str, params: dict[str, object], detail: str, source: str = "tui"
     ) -> int | None:
         """Queue a list-management job for the daemon. ``None`` if an update is already
-        queued or running, or the database does not exist yet."""
-        if not self.cfg.db_path.exists():
-            return None
-        conn = sqlite3.connect(self.cfg.db_path, isolation_level=None, timeout=5.0)
-        try:
-            conn.execute("PRAGMA busy_timeout=5000")
-            return store.job_enqueue(
+        queued or running, or the database does not exist yet or is busy."""
+        return self._write(
+            lambda conn: store.job_enqueue(
                 conn, kind, json.dumps(params), detail, source=source, now=self.now()
             )
-        finally:
-            conn.close()
+        )
 
     def job(self, job_id: int) -> store.Job | None:
         """One job (state, result)."""
@@ -489,13 +510,10 @@ class Reader:
         return store.job_events(conn, job_id, after) if conn else []
 
     def request_pull(self, kind: str) -> bool:
-        """Queue an on-demand pull. Uses its own short-lived writable connection."""
-        if not self.cfg.db_path.exists():
-            return False
-        conn = sqlite3.connect(self.cfg.db_path, isolation_level=None, timeout=5.0)
-        try:
-            conn.execute("PRAGMA busy_timeout=5000")
+        """Queue an on-demand pull. False if the database does not exist yet or is busy."""
+
+        def req(conn: sqlite3.Connection) -> bool:
             store.request_pull(conn, kind, self.now())
-        finally:
-            conn.close()
-        return True
+            return True
+
+        return bool(self._write(req))

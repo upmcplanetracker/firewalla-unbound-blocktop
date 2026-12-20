@@ -18,7 +18,13 @@ from blocktop.attribute import NoopAttributor
 from blocktop.config import Config
 from blocktop.listmgr import ListManager
 from blocktop.manage import ManageWorker
-from blocktop.pull import DiskLowError, PullBusyError, Puller, reconcile_mirrors
+from blocktop.pull import (
+    DiskLowError,
+    PullBusyError,
+    Puller,
+    reconcile_mirrors,
+    remove_stale_temp,
+)
 from blocktop.remote import Remote, RemoteError
 
 log = logging.getLogger(__name__)
@@ -424,6 +430,7 @@ def main(cfg: Config) -> int:
         log.warning("%d pull(s) were cut off by a restart: marked failed", closed)
     for warning in reconcile_mirrors(conn, cfg.log_dir):
         log.warning("%s", warning)
+    remove_stale_temp(cfg)
     cfg.export_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     puller = Puller(cfg, conn, Remote(cfg), NoopAttributor())
     Daemon(cfg, conn, puller, stop=stop).run_forever()

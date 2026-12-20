@@ -42,6 +42,8 @@ from blocktop.store import FileState
 log = logging.getLogger(__name__)
 
 HEAD_BYTES = 256
+# Local copy of the blocklist file being indexed, beside the database (see _index_lists).
+LIST_TMP_NAME = ".list.tmp"
 # Remote failures that mean the Firewalla is unreachable: these fail the pull (retries,
 # breaker) even when they surface in the optional stats sample.
 CONNECTIVITY_KINDS = frozenset({"hostkey", "auth", "network", "timeout", "exec"})
@@ -170,6 +172,15 @@ def reconcile_mirrors(conn: sqlite3.Connection, log_dir: Path | None = None) -> 
         elif actual < fs.mirror_size:
             warnings.append(f"mirror shorter than committed: {path.name}")
     return warnings
+
+
+def remove_stale_temp(cfg: Config) -> None:
+    """At start: drop the list copy a kill mid-index left in the database volume (up to
+    ``LIST_MAX_MB``; nothing else would ever remove it)."""
+    leftover = cfg.db_path.parent / LIST_TMP_NAME
+    if leftover.exists():
+        leftover.unlink(missing_ok=True)
+        log.info("removed %s left by an interrupted list index", leftover.name)
 
 
 class Puller:
@@ -369,7 +380,7 @@ class Puller:
                 self.conn,
                 self.remote,
                 block_actions=self.cfg.block_actions,
-                tmp_path=self.cfg.db_path.parent / ".list.tmp",
+                tmp_path=self.cfg.db_path.parent / LIST_TMP_NAME,
                 max_bytes=self.cfg.list_max_mb * 1024 * 1024,
                 now=now,
             )

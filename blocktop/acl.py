@@ -247,19 +247,25 @@ def poll(conn: sqlite3.Connection, remote: Remote, cfg: Config, now: int) -> Acl
                 "(CLIENT_PULL_MINUTES too long, or blocktop was down) and the gzipped "
                 "rotations do not cover them; blocks then show client '?'"
             )
+    complete = True
     for f, start, final in plan:
         pos = _read(
             conn, remote, cfg, f=f, pos=start, final=final, stats=stats, now=now, resolver=resolver
         )
-        if final:
-            # Done with the rotated file (or it moved on to .2.gz): continue from the
-            # current file.
-            store.meta_set(conn, acl_inode=cur.inode, acl_offset=0, acl_head=None)
         if pos is None:
-            # The current file was rotated mid-read: keep the position _read committed for
-            # its inode, so the next poll resumes it from .1 instead of re-reading it all.
+            # Rotated mid-read: keep the position _read committed for its inode. The next
+            # poll resumes it from .1, or (if it already moved on to .2.gz) sees a gap and
+            # reads the rest back from the archive. Moving on to the current file here
+            # skipped the rest of .1 with no gap recorded.
+            complete = False
             break
-    store.meta_set(conn, acl_read_ts=now)
+        if final:
+            # Done with the rotated file: continue from the current file.
+            store.meta_set(conn, acl_inode=cur.inode, acl_offset=0, acl_head=None)
+    if complete:
+        # Gap recovery reaches back to this time, so only a poll that read everything it
+        # planned may move it.
+        store.meta_set(conn, acl_read_ts=now)
     if store.meta_get(conn, "acl_since") is None:
         # Blocks older than this keep dnsmasq's 127.0.0.1 ("before client tracking").
         store.meta_set(conn, acl_since=stats.first_ts or now)

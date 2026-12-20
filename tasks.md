@@ -137,3 +137,14 @@ Done: v1 (§12/§14), v1.1 (§15), v1.2 (§16). Current: plan.md §18. Branch: `
 - [x] manage: post-run steps on timeout, pending job_finish
 - [x] tests, ruff/mypy, docs
 - [x] PRs → `main` (#55 here, firewalla-huge-blocklists#33)
+
+## §38 boundary hardening, round 3 (both repos)
+- [x] audit + plan (§38), reproductions
+- [x] script: log file before stdout, `normalise_ints`, `CHECK_MAX_TIME`, JSON fallbacks, tests, 3.2.6, docs
+- [x] listmgr/envfile: `surrogateescape` round-trip, JSON decode with replacement, check-url limits
+- [x] remote: stream deadline per line, archive pipe status
+- [x] acl: `.1` moved mid-read keeps position; `acl_read_ts` only after a complete poll
+- [x] ui: busy database is a notice, not a crash; export name with UTC offset
+- [x] daemon: remove leftover `.list.tmp`
+- [x] tests, ruff/mypy, docs
+- [x] PRs → `main` (#60 here, firewalla-huge-blocklists#34)

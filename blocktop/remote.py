@@ -254,11 +254,13 @@ class Remote:
         deadline = time.monotonic() + timeout
         open_pipes = 2
         while open_pipes:
+            # Checked on every line, not only after a quiet spell: a command that keeps
+            # printing must still stop at its timeout.
+            if time.monotonic() > deadline:
+                raise RemoteError("timeout", f"command exceeded {timeout:.0f}s")
             try:
                 item = lines.get(timeout=0.5)
             except queue.Empty:
-                if time.monotonic() > deadline:
-                    raise RemoteError("timeout", f"command exceeded {timeout:.0f}s") from None
                 continue
             if item is None:
                 open_pipes -= 1
@@ -447,11 +449,20 @@ class Remote:
         return found
 
     def read_acl_archive(self, n: int, out: BinaryIO) -> None:
-        """Stream ``ACL_LOG.<n>.gz`` decompressed (``zcat``, capped at ``MAX_ARCHIVE_BYTES``)."""
+        """Stream ``ACL_LOG.<n>.gz`` decompressed (``zcat``, capped at ``MAX_ARCHIVE_BYTES``).
+
+        Fails (``RemoteError("command")``) if ``zcat`` does: a truncated or corrupt archive
+        (one logrotate is still writing) must not pass for a complete one. ``zcat`` killed by
+        SIGPIPE (141) only means the cap was reached.
+        """
         if not 1 <= n <= 999:
             raise RemoteError("refused", "unexpected ACL archive number")
         path = shlex.quote(f"{self.cfg.acl_log}.{int(n)}.gz")
-        self._run(f"zcat -- {path} | head -c {MAX_ARCHIVE_BYTES}", out=out)
+        self._run(
+            f"zcat -- {path} | head -c {MAX_ARCHIVE_BYTES}; "
+            's="${PIPESTATUS[0]}"; [ "$s" = 0 ] || [ "$s" = 141 ]',
+            out=out,
+        )
 
     def acl_heads(self, length: int) -> tuple[str | None, str | None]:
         """sha256 of the first ``length`` bytes of ``(ACL_LOG, ACL_LOG.1)``; ``None`` if missing.
