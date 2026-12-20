@@ -147,4 +147,4 @@ Done: v1 (§12/§14), v1.1 (§15), v1.2 (§16). Current: plan.md §18. Branch: `
 - [x] ui: busy database is a notice, not a crash; export name with UTC offset
 - [x] daemon: remove leftover `.list.tmp`
 - [x] tests, ruff/mypy, docs
-- [ ] PRs → `main` (both repos)
+- [x] PRs → `main` (#60 here, firewalla-huge-blocklists#34)
