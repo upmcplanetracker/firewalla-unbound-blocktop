@@ -577,3 +577,32 @@ Each finding gets a test that fails before the fix (blocktop `tests/test_boundar
 
 ### Docs
 FIREWALLA.md (edit + allow commands), CONFIG.md (`LIST_UPDATE_TIMEOUT` wording), CONFIGURATION.md (recovery list) in the other repo.
+
+## 38. Boundary hardening, round 3 (both repos, 2026-12-20)
+Branches `fix/boundary-hardening-3` here and in firewalla-huge-blocklists. Third pass over every external boundary (file I/O, SSH/script output, timestamps, ENV, container restarts), looking only for what §32/§37 left: silent data loss, crashes/stalls, duplicate work on retry. No style changes. Each finding was reproduced before it was fixed.
+
+### firewalla-huge-blocklists (update_dns.sh 3.2.6)
+- **Log lost when the caller goes away (silent data loss):** `log()` piped every line through `tee`, which writes stdout first. Once the reader of stdout is gone (blocktop's `LIST_UPDATE_TIMEOUT`, a container restart, a dropped SSH session), `tee` dies of SIGPIPE before it writes the log file. The run carries on (it ignores HUP/PIPE by design) but install, restart, verify and rollback never reach `/var/log/unbound_update.log`. Reproduced: a run read through `| head -n1` installed its list and logged 1 line. Fix: append to the log file first, then echo to stdout; each can fail on its own.
+- **Numeric settings unchecked (wrong rollback / skipped test / crash):** every number setting is used raw in `(( ))`. `VERIFY_TIMEOUT=2m` or `1.5` is an arithmetic error, so the wait loop never runs and **every good update is rolled back**. `CONFIG_TEST_TIMEOUT=2m` skips the config test silently. A word (`abc`) is an unbound variable under `set -u`; the script then dies wherever it is first used, including after Unbound was restarted with the new lists (the next run rolls that install back). `MAX_SHRINK_PERCENT=150` disables the shrink check. Fix: `normalise_ints` validates every number (and its range) before anything runs, like `normalise_bools`.
+- **`--check-url` outlives its caller (duplicate work):** each attempt may take `--max-time 600`, three attempts. blocktop gives up after 180 s, but the check keeps downloading on the Firewalla, and a retry starts a second one next to it. Fix: `CHECK_MAX_TIME` (seconds per attempt, default 600 as before) that blocktop sets so the whole check ends inside its timeout.
+- **JSON cut short (crash):** `--status --json` dies mid-object under `set -e` when a list file disappears between `-f` and `stat` (a concurrent run removing it); `--check-url` printed nothing when its work dir could not be created. Both now degrade (mtime unknown / a JSON error object).
+
+### blocktop
+- **Non-UTF-8 byte in `blocklists.env` (stuck edits):** `read_env` decoded with `replace` and hashed the *decoded* text, so the compare-and-swap hash never matched the file: every edit failed with "changed on the Firewalla: reload and retry", forever. Fix: decode/encode with `surrogateescape`, so the bytes round-trip exactly and the hashes match; the bytes blocktop does not edit are written back unchanged.
+- **Non-UTF-8 in the script's JSON (crash of list management):** `json.loads(bytes)` raises on invalid UTF-8 (a Latin-1 comment in `blocklists.env` reaches `--list-env` descriptions), reported as "not JSON (is update_dns.sh v3.2.0 or newer?)"; the Lists view snapshot then failed on every refresh. Fix: decode with replacement before parsing.
+- **`LIST_UPDATE_TIMEOUT` never fires while output flows (stall):** the stream deadline was only checked after 0.5 s of silence. Fix: check it on every line.
+- **ACL `.1` rotated mid-read (silent data loss):** when the tracked `.1` rotated to `.2.gz` during its read, the poll still moved its position to the current file before stopping, so the rest of `.1` was skipped with no gap recorded, and `acl_read_ts` advanced past it (gap recovery would not reach back). Fix: stop before moving on, and only advance `acl_read_ts` after a complete poll; the next poll sees a gap and reads the rest from the gzipped rotation.
+- **Corrupt/partial ACL archive accepted (silent data loss):** `zcat | head -c` without a pipe status check returned exit 0 for a truncated or corrupt `.N.gz` (one being written by logrotate), so recovery stored part of it and declared the gap closed. Fix: check `zcat`'s status (`PIPESTATUS`; SIGPIPE from the size cap is fine); a bad archive leaves the gap in place and counted.
+- **UI crash on a busy database (crash):** `queue_job` / `request_pull` open a write transaction with a 5 s busy timeout. Indexing a large list holds the write lock longer, so `r`, follow mode's timer or any list action during it raised `database is locked` and the TUI (or web session) exited. Fix: both return "not queued" and the UI says the database is busy.
+- **Export name repeats in the DST fall-back hour (overwrite):** `blocktop-<view>-%Y%m%d-%H%M%S` is local wall time; an export at 01:30:00 EDT was overwritten by one at 01:30:00 EST. Fix: the UTC offset is part of the name.
+- **List copy left after a crash (disk):** `.list.tmp` (up to `LIST_MAX_MB`) in the DB volume stayed after a kill mid-index. Removed at daemon start.
+
+### Not changed (noted)
+- Unbound counter resets: a restart (every applied update) is detected when the counter goes down; a restart after which more queries were counted than before is not. Fixing it needs `time.up` per sample (schema change); the error is a slightly low query rate for that interval only.
+- A job cut off by a restart after its edit landed shows as failed and the "pending" marker is not set; retrying is a no-op ("already exists"/"nothing to change") and the next update applies the file.
+
+### Tests
+Each finding gets a test that fails before the fix (blocktop `tests/test_boundaries.py`; script `tests/run_tests.sh`).
+
+### Docs
+CONFIG.md (`LIST_UPDATE_TIMEOUT`, export names), BLOCKLISTS.md / FIREWALLA.md (check-url limits) here; CONFIGURATION.md (number settings, `CHECK_MAX_TIME`, log file) in the other repo.
