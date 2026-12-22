@@ -145,12 +145,16 @@ class ManageWorker:
             store.job_finish(self.conn, job_id, int(self.clock()), ok, result)
             self._unfinished = None
         now = int(self.clock())
+        # A clock set back must not put these off until the old time comes round again.
+        self._next_status = min(self._next_status, now + STATUS_EVERY)
+        if self._inflight_at is not None:
+            self._inflight_at = min(self._inflight_at, now + INFLIGHT_RETRY)
         if self._inflight_at is not None and now >= self._inflight_at:
             try:
                 self._resolve_inflight(self.mgr.read_env())
             except (ListMgrError, RemoteError) as exc:
                 self._inflight_at = now + INFLIGHT_RETRY
-                log.warning("manage: cannot check an edit cut off by a restart yet: %s", exc)
+                log.warning("manage: cannot check an interrupted edit yet: %s", exc)
         job = store.job_claim(self.conn, now)
         if job is not None:
             self.execute(job)
@@ -238,11 +242,12 @@ class ManageWorker:
             applied = envfile.sha(text)  # nothing pending now, so this file is what is live
             store.meta_set(self.conn, lm_applied_sha=applied)
         name, new_sha = str(p.get("name", "")), envfile.sha(new)
-        # Kept only if this process dies before the outcome is known (the finally clears it):
-        # then the next start compares the Firewalla's file with new_sha.
+        # Kept only while the outcome is unknown (this process died, or the Firewalla cannot
+        # be asked): then the file there is compared with new_sha later.
         store.meta_set(
             self.conn, lm_edit_inflight=_dump({"job": job.id, "name": name, "sha": new_sha})
         )
+        settled = True
         try:
             try:
                 res = self.mgr.apply_env(envfile.sha(text), new)
@@ -252,14 +257,18 @@ class ManageWorker:
                 try:
                     landed = envfile.sha(self.mgr.read_env()) == new_sha
                 except (ListMgrError, RemoteError):
-                    landed = False
+                    # Still no connection, as is likely right after losing it: the edit may be
+                    # live. Keep the marker; step() asks again and corrects the job.
+                    settled = landed = False
+                    self._inflight_at = self.clock() + INFLIGHT_RETRY
                 if not landed:
                     raise
                 res = listmgr.ApplyResult(True, "saved (confirmed after a lost reply)")
             if res.ok:
                 self._mark_pending(new_sha, name, applied)
         finally:
-            store.meta_set(self.conn, lm_edit_inflight=None)
+            if settled:
+                store.meta_set(self.conn, lm_edit_inflight=None)
         self.snapshot()
         out: dict[str, Any] = {
             "changed": res.ok,
@@ -284,10 +293,10 @@ class ManageWorker:
             )
 
     def _resolve_inflight(self, text: str) -> None:
-        """Settle an edit whose outcome a restart cut off (``lm_edit_inflight``), given the
-        Firewalla's current ``blocklists.env`` text.
+        """Settle an edit whose outcome a restart or a lost connection left open
+        (``lm_edit_inflight``), given the Firewalla's current ``blocklists.env`` text.
 
-        ``job_recover`` already marked its job failed. If the file has the edit's hash, the
+        Its job is already marked failed. If the file has the edit's hash, the
         swap happened: the job becomes done and the edit pending, as if it had finished.
         A hash, not re-applying the edit: "move" cannot tell "applied" from "not applied".
         """
@@ -305,11 +314,11 @@ class ManageWorker:
         with store.transaction(self.conn):
             if envfile.sha(text) == sha:
                 self._mark_pending(sha, name, store.meta_get(self.conn, "lm_applied_sha"))
-                result = {"changed": True, "message": "saved (confirmed after a restart)"}
+                result = {"changed": True, "message": "saved (confirmed after an interruption)"}
                 store.job_finish(self.conn, job_id, now, True, _dump(result))
-                log.info("manage: edit of %s (job %s) had landed before the restart", name, job_id)
+                log.info("manage: edit of %s (job %s) had landed after all", name, job_id)
             else:
-                error = "interrupted by a restart; the edit did not reach the Firewalla"
+                error = "interrupted; the edit did not reach the Firewalla"
                 store.job_finish(self.conn, job_id, now, False, _dump({"error": error}))
             store.meta_set(self.conn, lm_edit_inflight=None)
 

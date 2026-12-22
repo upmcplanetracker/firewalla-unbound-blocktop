@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 
 DEFAULT = "17 4 * * *"  # the script's own default
-_ITEM = r"(?:\*|\d+(?:-\d+)?)(?:/\d+)?"
+_ITEM = r"(?:(?:\*|\d+-\d+)(?:/\d+)?|\d+)"  # cron refuses a step after a single number
 _FIELD = re.compile(rf"^{_ITEM}(?:,{_ITEM})*$")
 _MINUTE = re.compile(r"^\d{1,2}$")
 _RANGES = ((0, 59), (0, 23), (1, 31), (1, 12), (0, 7))
@@ -40,6 +40,9 @@ def normalize(expr: str) -> str:
         for n in (int(x) for x in re.findall(r"\d+", f.split("/")[0])):
             if not lo <= n <= hi:
                 raise ScheduleError(f"{name}: {n} is outside {lo}-{hi}")
+        for a, b in re.findall(r"(\d+)-(\d+)", f):
+            if int(a) > int(b):
+                raise ScheduleError(f"{name}: {a}-{b} runs backwards")
         for step in re.findall(r"/(\d+)", f):
             if int(step) < 1:
                 raise ScheduleError(f"{name}: step must be 1 or more")

@@ -68,7 +68,7 @@ Every block line names the local-zone that matched (`rlcdn.com.` for `id.rlcdn.c
 | Rename a list | The old name becomes removed, the new name current |
 | Merge several lists into one file | One list (blocktop sees files, not sources) |
 
-**Allowing with the drill-down's allow file:** `update_dns.sh` never touches `00-blocktop-allow.conf` (it only replaces files it generated), so allows survive updates. Don't allow a name that is the first entry of one of its list files: its config test probes that name and aborts the update if it isn't blocked.
+**Allowing with the drill-down's allow file:** `update_dns.sh` never touches `00-blocktop-allow.conf` (it only replaces files it generated), so allows survive updates. From update_dns.sh 3.2.7 the next update also leaves allowed names out of its lists. Older versions keep the name in both files: Unbound then uses only one of the two definitions, so the allow may be ignored after a restart, and allowing the first entry of a list file makes the update's config test fail.
 
 `(unlisted)`: blocks whose zone is in no indexed file, e.g. zones added by hand elsewhere, a list deleted before blocktop indexed it, or `LISTS_ENABLED=false`. A common cause is a list that was installed and removed again between two pulls (for example turned on and off while trying it): its few blocks can never be matched. The Lists view hides the row while it is under `LISTS_UNLISTED_MIN_PCT` (1%) of every window, and the blocks age out after `DAYS_KEEP_DATA`.
 

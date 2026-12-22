@@ -1,7 +1,7 @@
 """External-boundary failures: interrupted runs, failed commits, odd clocks, odd replies.
 
 Each test reproduces one way an unexpected input, partial write or interrupted run used to
-lose data silently, crash the daemon or repeat work on retry (plan.md §32, §37).
+lose data silently, crash the daemon or repeat work on retry (plan.md §32, §37 to §40).
 """
 
 from __future__ import annotations
@@ -15,7 +15,10 @@ import os
 import shutil
 import sqlite3
 import stat
+import subprocess
+import sys
 import threading
+import time
 from collections import namedtuple
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -41,6 +44,7 @@ from blocktop.remote import Remote, RemoteError, local_prefix
 from blocktop.ui import app, data
 from tests.conftest import SAMPLE, T0, acl_line, block_line
 
+REAL_REMOTE_NOW = Remote.now  # conftest replaces it in every test environment
 MAC1 = "02:00:00:00:00:01"
 MAC2 = "02:00:00:00:00:02"
 
@@ -1068,7 +1072,7 @@ def test_edit_that_landed_before_a_restart_is_done_and_pending(fake_lists) -> No
     w.step()
     job = store.job_get(conn, jid)
     assert job is not None and job.state == "done"
-    assert "confirmed after a restart" in json.loads(job.result)["message"]
+    assert "confirmed after an interruption" in json.loads(job.result)["message"]
     assert store.meta_get(conn, "lm_dirty")
     assert json.loads(store.meta_get(conn, "lm_dirty_names") or "[]") == ["oisd_big"]
     assert store.meta_get(conn, "lm_edit_inflight") is None
@@ -1121,3 +1125,210 @@ def test_next_edit_settles_an_older_cut_off_edit_first(fake_lists) -> None:  # t
     names = json.loads(store.meta_get(conn, "lm_dirty_names") or "[]")
     assert names == ["hagezi_pro", "oisd_big"]
     assert store.meta_get(conn, "lm_edit_inflight") is None
+
+
+# ================================================================ round 4 (plan.md §40)
+
+# ----------------------------------------------------------------- clocks
+
+
+def test_remote_now_reads_the_real_clock(make_env) -> None:  # type: ignore[no-untyped-def]
+    remote = Remote(make_env().cfg, local_prefix())
+    assert abs(REAL_REMOTE_NOW(remote) - time.time()) < 5
+
+
+@pytest.mark.parametrize("days", [-400, 400])
+def test_wrong_local_clock_reads_and_prunes_nothing(make_env, monkeypatch, days) -> None:  # type: ignore[no-untyped-def]
+    env = make_env(PULL_MAX_RETRIES="0")
+    fw_now = int(env.clock.now)
+    monkeypatch.setattr(Remote, "now", lambda _self: fw_now)
+    env.append(block_line(fw_now, "first.example"))
+    conn = env.conn()
+    puller = env.puller(conn)
+    puller.pull()
+    env.append(block_line(fw_now, "second.example"))
+
+    env.clock.now = fw_now + days * 86400
+    d = Daemon(env.cfg, conn, puller, clock=env.clock, stop=threading.Event())
+    d._maintenance(int(env.clock.now))
+    assert total(conn) == 1  # the history is still there
+    assert d.run_pull("scheduled") is False
+    assert "clock" in str(store.meta_get(conn, "last_error"))
+
+    env.clock.now = fw_now + 60  # NTP has set it
+    assert d.run_pull("scheduled") is True
+    assert store.top(conn, 0, 5) == [("first.example", 1), ("second.example", 1)]
+
+
+def test_clock_set_back_does_not_stop_the_schedule(make_env) -> None:  # type: ignore[no-untyped-def]
+    env = make_env(PULL_STARTUP_DELAY="0", CLIENTS="on")
+    conn = env.conn()
+    right = env.clock.now
+    env.clock.now = right + 20 * 3600  # booted with a clock that was ahead
+    d = Daemon(env.cfg, conn, env.puller(conn), clock=env.clock, stop=threading.Event())
+    d.tick()
+    pulls = len(store.recent_pulls(conn))
+    env.clock.now = right
+    d.tick()
+    assert d.next_pull <= right + env.cfg.pull_interval_minutes * 60
+    assert d._acl_due() <= right + env.cfg.client_pull_minutes * 60
+    env.clock.now = right + env.cfg.pull_interval_minutes * 60 + 1
+    d.tick()
+    assert len(store.recent_pulls(conn)) == pulls + 1
+
+
+def test_wait_is_not_stretched_by_a_clock_set_back(make_env) -> None:  # type: ignore[no-untyped-def]
+    env = make_env()
+    conn = env.conn()
+    waits: list[float] = []
+
+    class Stop(threading.Event):
+        def wait(self, timeout: float | None = None) -> bool:
+            waits.append(timeout or 0)
+            env.clock.now += -3600 if len(waits) == 1 else timeout or 0
+            if len(waits) > 20:
+                self.set()
+            return self.is_set()
+
+    d = Daemon(env.cfg, conn, env.puller(conn), clock=env.clock, stop=Stop())
+    d._wait(6)
+    assert len(waits) <= 5
+
+
+def test_clock_steps_do_not_distort_the_query_count() -> None:
+    day = 86400.0
+    # A real restart hidden by a clock set back one hour: the counter went down.
+    assert store._deltas([(10_000, 900_000, 9, day), (6_700, 50, 1, 60.0)]) == (50, 1)
+    # No restart, clock set forward two hours: only the 100 new queries.
+    assert store._deltas([(10_000, 900_000, 9, day), (17_500, 900_100, 9, day + 300)]) == (100, 0)
+
+
+# ------------------------------------------------------------ SQLite temp files
+
+VACUUM_PROBE = """
+import os, sys
+from blocktop import cli
+cfg = cli._load(require_ssh=False)
+from blocktop import store
+conn = store.connect_rw(cfg.db_path)
+conn.execute("CREATE TABLE filler AS WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1"
+             " FROM n WHERE i < 60000) SELECT i, hex(randomblob(60)) AS x FROM n")
+seen = set()
+def look():
+    for fd in os.listdir("/proc/self/fd"):
+        try:
+            seen.add(os.readlink(f"/proc/self/fd/{fd}"))
+        except OSError:
+            pass
+    return 0
+conn.set_progress_handler(look, 5000)
+store.vacuum(conn)
+print("\\n".join(p for p in seen if "(deleted)" in p))  # SQLite unlinks its temp files at once
+"""
+
+
+def test_vacuum_works_beside_the_database_not_in_tmp(make_env, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    db_dir = make_env().cfg.db_path.parent
+    db_dir.mkdir(parents=True, exist_ok=True)
+    env = {k: v for k, v in os.environ.items() if k not in {"SQLITE_TMPDIR", "TMPDIR"}}
+    out = subprocess.run(
+        [sys.executable, "-c", VACUUM_PROBE],
+        env={**env, "DB_PATH": str(db_dir / "blocktop.db"), "RUN_DIR": str(tmp_path / "run")},
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.split("\n")
+    temps = [p for p in out if p]
+    assert temps
+    assert all(p.startswith(str(db_dir)) for p in temps)
+
+
+# --------------------------------------------------------------- list management
+
+
+def test_edit_is_settled_later_when_the_connection_stays_down(fake_lists, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    env, fake = fake_lists()
+    conn = env.conn()
+    mgr = _mgr(env)
+    clock = {"now": EDIT_NOW}
+    w = manage.ManageWorker(env.cfg, conn, mgr, clock=lambda: clock["now"])
+    real, state = mgr.remote.run_rc, {"down": False}
+
+    def run_rc(cmd: str, data: bytes | None = None, timeout: float | None = None):  # type: ignore[no-untyped-def]
+        if state["down"]:
+            raise RemoteError("network", "no route to host")
+        out = real(cmd, data, timeout)
+        if "mv -f" in cmd:  # the swap ran; then the connection was gone
+            state["down"] = True
+            raise RemoteError("network", "connection reset")
+        return out
+
+    monkeypatch.setattr(mgr.remote, "run_rc", run_rc)
+    jid = _toggle_job(conn)
+    w.step()
+    assert "# oisd_big|" in fake.env_file.read_text()  # live on the Firewalla
+    assert store.job_get(conn, jid).state == "failed"  # type: ignore[union-attr]
+    assert store.meta_get(conn, "lm_edit_inflight") is not None
+
+    state["down"] = False
+    clock["now"] += manage.INFLIGHT_RETRY
+    w.step()
+    assert store.job_get(conn, jid).state == "done"  # type: ignore[union-attr]
+    assert store.meta_get(conn, "lm_dirty")  # pending, so it gets applied
+    assert store.meta_get(conn, "lm_edit_inflight") is None
+
+
+def test_list_manager_starts_once_the_database_is_free(fake_lists, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    env, _fake = fake_lists()
+    conn = env.conn()
+    stop = threading.Event()
+    d = Daemon(env.cfg, conn, env.puller(conn), clock=env.clock, stop=stop)
+    monkeypatch.setattr("blocktop.daemon.MANAGE_RETRY", 0.01)
+    real, calls = store.connect_rw, []
+
+    def connect(path: Path) -> sqlite3.Connection:
+        calls.append(path)
+        if len(calls) == 1:
+            raise sqlite3.OperationalError("database is locked")
+        return real(path)
+
+    monkeypatch.setattr("blocktop.daemon.store.connect_rw", connect)
+    ran = threading.Event()
+    monkeypatch.setattr(manage.ManageWorker, "run_forever", lambda _self: (ran.set(), stop.set()))
+    thread = d._start_manage()
+    assert ran.wait(5)
+    thread.join(5)
+    assert len(calls) == 2
+
+
+# --------------------------------------------------------------- rotation, start-up
+
+
+class RenameRefused(Remote):
+    def rename_active(self, epoch: int) -> str:
+        raise RemoteError("command", "exit 1: mv: Permission denied")
+
+
+def test_refused_rename_is_a_warning_not_a_failed_pull(make_env) -> None:  # type: ignore[no-untyped-def]
+    env = make_env(REMOTE_ROTATE_HOURS="1")
+    conn = env.conn()
+    puller = env.puller(conn, RenameRefused(env.cfg, local_prefix()))
+    puller.pull()
+    env.append(block_line(int(env.clock.now), "a.example"))
+    env.clock.now += 3700
+    stats = puller.pull()
+    assert stats.blocks == 1
+    assert any("rotation failed" in w for w in stats.warnings)
+    assert store.meta_get(conn, "rotate_pending") is None
+    assert str(store.meta_get(conn, "rotation_status")).startswith("disabled")  # raises the alert
+
+
+def test_ui_waits_for_a_database_without_tables(make_env) -> None:  # type: ignore[no-untyped-def]
+    env = make_env()
+    env.cfg.db_path.parent.mkdir(parents=True, exist_ok=True)
+    sqlite3.connect(env.cfg.db_path).close()
+    env.cfg.db_path.touch()
+    reader = data.Reader(env.cfg)
+    assert reader.status().status == "no daemon"
+    env.conn().close()
+    assert reader.conn() is not None

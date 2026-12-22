@@ -490,7 +490,7 @@ class DrillScreen(ModalScreen[None]):
         now, persistent = self.allow
         t.append("now, until Unbound restarts:\n", style="dim")
         t.append(now + "\n", style="green")
-        t.append("persistent (file must sort before your blocklists):\n", style="dim")
+        t.append("persistent (a listed name also needs a list update):\n", style="dim")
         t.append(persistent, style="green")
         t.append("\n[a] copy both", style="dim")
         if cast("BlocktopApp", self.app).manage_allowed:

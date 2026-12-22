@@ -155,3 +155,15 @@ Done: v1 (§12/§14), v1.1 (§15), v1.2 (§16). Current: plan.md §18. Branch: `
 - [x] manage: `lm_edit_inflight`, resolve at start / before the next edit
 - [x] tests, ruff/mypy, docs
 - [x] PR → `main` (#61, stacked on #60)
+
+## §40 boundary hardening, round 4 (both repos)
+- [x] audit, reproductions, plan (§40)
+- [x] clock: `Remote.now`, `check_clock` before pull / client-log poll / prune; timer clamps; query count
+- [x] `SQLITE_TMPDIR` beside the database
+- [x] manage: worker start retry, in-flight marker kept while the Firewalla is unreachable
+- [x] pull: refused rename; schedule: steps and ranges cron refuses; reader: database without tables
+- [x] script 3.2.7: crontab copies, schedule check, `MAX_LIST_MB`, user-defined names, undo on TERM, `restart.pending`
+- [x] CI: image's Python version here; CI + Dependabot in the other repo
+- [x] tests, ruff/mypy, docs
+- [ ] on the Firewalla: which definition of a duplicate zone Unbound 1.26.1 keeps (zone owner with `DEDUPE=false`)
+- [x] PRs → `main` (firewalla-huge-blocklists#35)

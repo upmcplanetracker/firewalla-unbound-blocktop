@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import signal
 import subprocess
 import sys
@@ -74,10 +75,16 @@ def _logging(level: str, tz: ZoneInfo) -> None:
 
 def _load(require_ssh: bool) -> config.Config:
     try:
-        return config.load(require_ssh=require_ssh)
+        cfg = config.load(require_ssh=require_ssh)
     except config.ConfigError as exc:
         print(f"blocktop: {exc}", file=sys.stderr)
         raise SystemExit(2) from exc
+    # SQLite's temp files (a VACUUM copies the whole database) go beside the database, not to
+    # the container's 64 MB /tmp: the weekly VACUUM failed as "disk is full" for any database
+    # over that size. SQLite reads this when the module is first imported, so it must be set
+    # before ``blocktop.store`` is.
+    os.environ.setdefault("SQLITE_TMPDIR", str(cfg.db_path.parent))
+    return cfg
 
 
 def _healthcheck() -> int:

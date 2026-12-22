@@ -221,6 +221,25 @@ class Puller:
         if self.clock() > deadline:
             raise RemoteError("timeout", f"pull exceeded {self.cfg.pull_timeout_seconds}s")
 
+    def check_clock(self) -> None:
+        """Raise ``RemoteError("clock")`` if this host's clock and the Firewalla's are more
+        than ``MAX_CLOCK_SKEW_SECONDS`` apart.
+
+        Retention and the too-old/future checks compare this host's clock with times the
+        Firewalla wrote. With a wrong clock (a host that booted before NTP set it, a dead
+        CMOS battery) a pull skipped every line as too old or in the future, for good, and
+        the daily prune deleted the whole history. Which of the two is wrong does not
+        matter: nothing is read or deleted until they agree.
+        """
+        skew = self._now() - self.remote.now()
+        if abs(skew) > MAX_CLOCK_SKEW_SECONDS:
+            raise RemoteError(
+                "clock",
+                f"this host's clock is {abs(skew) // 3600} h "
+                f"{'ahead of' if skew > 0 else 'behind'} the Firewalla's: nothing is read or "
+                "pruned until they agree (check NTP on both)",
+            )
+
     # ----------------------------------------------------------------- pull
 
     def pull(self, deadline: float | None = None) -> PullStats:
@@ -233,6 +252,7 @@ class Puller:
         now = self._now()
         deadline = deadline or (self.clock() + self.cfg.pull_timeout_seconds)
         self.check_disk()
+        self.check_clock()
         # "First run" = nothing was ever tracked, so a first pull that failed half-way
         # (after a rotation, say) never makes the next one skip a new log's bytes.
         first_run = store.meta_get(self.conn, "initialized") is None and not store.file_states(
@@ -278,6 +298,7 @@ class Puller:
     def pull_acl(self) -> acl.AclStats | None:
         """ACL-only poll between Unbound pulls, under the pull lock (``CLIENT_PULL_MINUTES``)."""
         with pull_lock(self.cfg.lock_path):
+            self.check_clock()  # rows are kept or dropped by age
             return self._poll_acl()
 
     def _poll_acl(self) -> acl.AclStats | None:
@@ -688,7 +709,8 @@ class Puller:
             stats.warnings.append(f"{self.cfg.fw_log_name} not found on Firewalla")
             return
         now = self._now()
-        last = int(store.meta_get(self.conn, "last_rotate", str(now)) or now)
+        # min: a rotation stamped while the clock was ahead must not put off the next one.
+        last = min(now, int(store.meta_get(self.conn, "last_rotate", str(now)) or now))
         too_big = active.size > self.cfg.remote_max_mb * 1024 * 1024
         due = now - last >= self.cfg.remote_rotate_hours * 3600
         if not (due or too_big) or active.size == 0:
@@ -697,7 +719,18 @@ class Puller:
         # the next pull finds this marker with the active log missing and undoes it.
         pending = self.remote.rotated_name(now)
         store.meta_set(self.conn, rotate_pending=pending)
-        rotated = self.remote.rename_active(now)
+        try:
+            rotated = self.remote.rename_active(now)
+        except RemoteError as exc:
+            if exc.kind != "command":
+                raise  # no answer: it may have happened, so the marker stays
+            # mv refused (permissions, read-only disk): the log is where it was and its
+            # blocks are stored, so this is a rotation problem, not a failed pull.
+            store.meta_set(
+                self.conn, rotate_pending=None, rotation_status="disabled: rename failed"
+            )
+            stats.warnings.append(f"rotation failed: {exc}")
+            return
         try:
             self.remote.log_reopen()
         except RemoteError as exc:

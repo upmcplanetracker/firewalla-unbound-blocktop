@@ -73,7 +73,7 @@ blocktop                   # terminal 2: the TUI (same env loaded)
 | Variable | Default | Notes |
 |---|---|---|
 | `QSTATS_ENABLED` | `true` | Sample `unbound-control stats_noreset` on every pull for the block % and query rate. A failure is shown in Health and never fails the pull |
-| `ALLOW_FILE` | `/home/pi/.firewalla/config/unbound_local/00-blocktop-allow.conf` | Path used in the drill-down's persistent allow command. Must sort before your blocklist files |
+| `ALLOW_FILE` | `/home/pi/.firewalla/config/unbound_local/00-blocktop-allow.conf` | Path used in the drill-down's persistent allow command. A file of its own in `unbound_local/` |
 | `ALLOW_LIST_ENABLED` | `true` | Read `ALLOW_FILE` on every pull (first 64 KiB, read-only) and list its allows in Health. A missing file means nothing is allowed |
 
 ## Blocklists

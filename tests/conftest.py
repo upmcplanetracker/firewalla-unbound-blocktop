@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import stat
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -215,8 +215,10 @@ def fake_ip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[list[s
 
 
 @pytest.fixture
-def make_env(tmp_path: Path) -> Callable[..., Env]:
-    """Factory: ``make_env(DAYS_KEEP_DATA="20", ...)``."""
+def make_env(tmp_path: Path) -> Iterator[Callable[..., Env]]:
+    """Factory: ``make_env(DAYS_KEEP_DATA="20", ...)``. The Firewalla's clock agrees with the
+    fake one; ``tests/test_boundaries.py`` covers the command itself."""
+    patch = pytest.MonkeyPatch()  # its own: a test may undo the shared one
 
     def factory(**overrides: str) -> Env:
         fw_dir = tmp_path / "fw" / "blocktop"
@@ -249,9 +251,12 @@ def make_env(tmp_path: Path) -> Callable[..., Env]:
         (fw_dir / cfg.fw_log_name).touch()
         Path(cfg.acl_log).parent.mkdir(parents=True, exist_ok=True)
         Path(cfg.acl_log).touch()
-        return Env(cfg=cfg, fw_dir=fw_dir, unbound_dir=unbound_dir, clock=Clock())
+        clock = Clock()
+        patch.setattr(Remote, "now", lambda _self: int(clock.now))
+        return Env(cfg=cfg, fw_dir=fw_dir, unbound_dir=unbound_dir, clock=clock)
 
-    return factory
+    yield factory
+    patch.undo()
 
 
 FAKE_SCRIPT = r"""#!/bin/bash

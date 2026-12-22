@@ -625,3 +625,33 @@ Branch `fix/qstats-uptime-edit-recovery`. The two items §38 left open.
 
 ### Tests
 Uptime parsing, restart with a higher counter, old rows without `up`, migration v7→v8; edit landed then killed → done + pending; not landed → failed; Firewalla unreachable at start → resolved later; a new edit resolves an old marker first.
+
+## 40. Boundary hardening, round 4 (both repos, 2026-12-22)
+Branches `fix/boundary-hardening-4` here and in firewalla-huge-blocklists. Fourth pass over every external boundary, for what §32, §37, §38 and §39 left. Each finding was reproduced first; every test fails on the old code unless noted.
+
+### blocktop
+- **Wrong local clock (silent data loss, both ways):** retention and the too-old/future checks trust this host's clock. A host that started with a wrong date skipped every pulled line (offset committed, Firewalla copy later deleted) and, with a date in the future, the daily prune emptied the database and the mirrors. Fix: `Remote.now()` (`date +%s`); a pull, a client-log poll and the prune refuse to run while the clocks are more than a day apart (`RemoteError("clock")`). An unreachable Firewalla also postpones the prune.
+- **Clock set back (stall):** `next_pull`, client-log, alert, maintenance, rotation and list-snapshot timers were absolute times, so after a step back nothing ran until the old time came round again; `_wait` could sleep for the size of the step. Fix: no timer lies further ahead than its own interval.
+- **Clock steps in the query count:** a restart hidden by a step back gave a negative count; a step forward counted every query since Unbound started as new. Fix: a counter that went down is always a restart, and a new process must be younger than the interval.
+- **Weekly VACUUM never worked above 64 MB:** SQLite puts its temp copy in `/tmp`, a 64 MB tmpfs in the container (`database or disk is full`, retried hourly). Fix: `SQLITE_TMPDIR` = the database directory.
+- **List-management worker gone after a locked start:** if the database was locked for over 5 s while the thread opened it, the thread died and every job stayed queued until a restart. Fix: retry.
+- **Edit lost track of when the connection stays down:** §37's re-read after a lost reply fails if the connection is still gone; the in-flight marker was cleared anyway, so a live edit never showed as pending. Fix: keep the marker until the file could be read.
+- **Refused log rename:** failed the whole pull although its blocks were stored, and stamped `last_rotate`. Now a rotation problem (warning and alert).
+- **Schedules cron refuses:** `17 3/2 * * *` passed; cron rejects the whole crontab for it.
+- **UI/API during the first start:** a database file without tables yet raised; now "no daemon".
+
+### firewalla-huge-blocklists (update_dns.sh 3.2.7)
+- `user_crontab`, the live crontab and `unbound_custom.conf` could be replaced by a cut-short copy (`grep … || true`).
+- `--install-cron` accepted any five words; one bad line makes cron refuse the whole merged crontab after a reboot.
+- Update downloads had no size limit: `MAX_LIST_MB`, also enforced after decompression.
+- Names defined in the user's own files are left out of the generated lists (an allow for a listed name was ignored or failed every later update, depending on file order).
+- Ctrl-C/TERM mid-install is undone at once; restored files are always loaded (`restart.pending`); a run killed after verification is not undone.
+- Files are flushed before a rename (not tested: needs a power cut); future state times count as unknown.
+
+### CI
+- blocktop: tests also run on the Python version the image ships (read from the Dockerfile). The image moved to 3.15 while CI only tested 3.13.
+- firewalla-huge-blocklists: new CI (ShellCheck, full suite with a real Unbound) and Dependabot.
+
+### Not changed (noted)
+- Zone owner with `DEDUPE=false`: `lists.py` credits the first file by name. Unbound 1.19.2 used the last one in a test; not checked on 1.26.1. With `DEDUPE=true` (default) a zone is in one generated file, so nothing changes.
+- `test_move_delete_and_confirm` failed once in a full run (`ScreenStackError`) and passed on its own: a timing-dependent test, on `main` too.

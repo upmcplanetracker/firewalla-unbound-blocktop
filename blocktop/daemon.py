@@ -39,6 +39,8 @@ WEEK = 7 * 86400
 WATCHDOG_TIMEOUTS = 3
 # A failed daily prune or weekly VACUUM is tried again after this long, not on every tick.
 MAINTENANCE_RETRY = 3600
+# A list-management worker that could not start (database locked) is started again after this.
+MANAGE_RETRY = 5.0
 
 
 def _minutes(seconds: int) -> int:
@@ -92,13 +94,16 @@ class Daemon:
     # --------------------------------------------------------------- waiting
 
     def _wait(self, seconds: float) -> None:
-        """Sleep in small steps, keeping the heartbeat fresh; returns early on stop."""
+        """Sleep in small steps, keeping the heartbeat fresh; returns early on stop.
+        A clock set back meanwhile restarts the wait instead of lengthening it."""
         end = self.clock() + seconds
         while not self.stop.is_set():
             touch(self.cfg.health_path)
             left = end - self.clock()
             if left <= 0:
                 return
+            if left > seconds:
+                end, left = self.clock() + seconds, seconds
             self.stop.wait(min(TICK_SECONDS, left))
 
     # ------------------------------------------------------------------ pull
@@ -218,7 +223,9 @@ class Daemon:
     def _acl_due(self) -> int:
         """When the next ACL poll is due: ``CLIENT_PULL_MINUTES`` after the last attempt
         (every Unbound pull polls it too)."""
-        last = int(store.meta_get(self.conn, "acl_last_try", "0") or 0)
+        last = min(
+            int(self.clock()), int(store.meta_get(self.conn, "acl_last_try", "0") or 0)
+        )  # never in the future (clock set back)
         return max(self.next_acl, last + self.cfg.client_pull_minutes * 60)
 
     def _record_failure(self, err: str) -> None:
@@ -270,20 +277,24 @@ class Daemon:
     def _maintenance(self, now: int) -> None:
         """Daily retention and weekly VACUUM. A failure (a VACUUM needs about the database's
         size in free space) is logged and retried after :data:`MAINTENANCE_RETRY`; it never
-        stops the pull that follows in the same tick."""
+        stops the pull that follows in the same tick. Nothing is pruned unless the Firewalla
+        confirms the date (:meth:`Puller.check_clock`): it cannot be undone."""
+
+        def prune() -> None:
+            self.puller.check_clock()
+            retention.run(self.conn, self.cfg.log_dir, self.cfg.days_keep_data, now)
+
         jobs = (
-            ("last_prune", 86400, lambda: retention.run(
-                self.conn, self.cfg.log_dir, self.cfg.days_keep_data, now
-            )),
+            ("last_prune", 86400, prune),
             ("last_vacuum", WEEK, lambda: store.vacuum(self.conn)),
-        )  # fmt: skip
+        )
         for key, every, job in jobs:
             last = int(store.meta_get(self.conn, key, "0") or 0)
-            if now - last < every:
+            if 0 <= now - last < every:  # negative: stamped while the clock was ahead
                 continue
             try:
                 job()
-            except (OSError, sqlite3.Error) as exc:
+            except (OSError, sqlite3.Error, RemoteError) as exc:
                 log.warning(
                     "%s failed (retry in %d min): %s", key[5:], MAINTENANCE_RETRY // 60, exc
                 )
@@ -301,10 +312,28 @@ class Daemon:
         except Exception as exc:  # a bug or odd data: alerts must never stop the pull
             log.warning("alert check failed: %s", exc)
 
+    def _clamp_schedule(self, now: int) -> None:
+        """No timer may lie further ahead than its own interval. After the clock was set back
+        (NTP correcting a wrong boot time) every pull, client-log read and alert check waited
+        until the old, wrong time came round again."""
+        self.next_pull = min(
+            self.next_pull,
+            now + max(self.cfg.pull_interval_minutes * 60, self.cfg.pull_startup_delay),
+        )
+        self.breaker_until = min(self.breaker_until, now + self.cfg.breaker_cooldown_minutes * 60)
+        self.next_acl = min(
+            self.next_acl,
+            now + max(self.cfg.client_pull_minutes * 60, self.cfg.pull_startup_delay),
+        )
+        self.next_alert_check = min(self.next_alert_check, now + alerts.CHECK_EVERY)
+        self.next_heartbeat = min(self.next_heartbeat, now + self.cfg.heartbeat_minutes * 60)
+        self.last_ondemand = min(self.last_ondemand, now)
+
     def tick(self) -> None:
         """One loop iteration."""
         touch(self.cfg.health_path)
         now = int(self.clock())
+        self._clamp_schedule(now)
         self._maintenance(now)
         self._alerts(now)
 
@@ -336,12 +365,20 @@ class Daemon:
         run takes minutes and must not hold up pulls or the heartbeat)."""
 
         def work() -> None:
-            conn = store.connect_rw(self.cfg.db_path)
-            try:
-                mgr = ListManager(self.cfg, self.puller.remote, self.clock)
-                ManageWorker(self.cfg, conn, mgr, self.stop, self.clock).run_forever()
-            finally:
-                conn.close()
+            # Opening the database fails while the daemon holds the write lock for longer
+            # than the busy timeout (a weekly VACUUM or list index right at start). Without
+            # the retry the thread was gone and every list job stayed queued until a restart.
+            while not self.stop.is_set():
+                try:
+                    conn = store.connect_rw(self.cfg.db_path)
+                    try:
+                        mgr = ListManager(self.cfg, self.puller.remote, self.clock)
+                        ManageWorker(self.cfg, conn, mgr, self.stop, self.clock).run_forever()
+                    finally:
+                        conn.close()
+                except Exception as exc:
+                    log.warning("list management did not start (will retry): %s", exc)
+                    self.stop.wait(MANAGE_RETRY)
 
         thread = threading.Thread(target=work, name="manage", daemon=True)
         thread.start()

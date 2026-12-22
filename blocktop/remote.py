@@ -291,6 +291,13 @@ class Remote:
 
     # ------------------------------------------------------------ queries
 
+    def now(self) -> int:
+        """The Firewalla's clock (epoch seconds, ``date +%s``)."""
+        out = self._run("date +%s").strip()
+        if not out.isdigit():
+            raise RemoteError("clock", "unexpected output from date")
+        return int(out)
+
     def list_files(self) -> list[RemoteFile]:
         """Active + rotated log files with inode and size."""
         cmd = (

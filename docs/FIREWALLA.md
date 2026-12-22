@@ -93,10 +93,10 @@ F=/home/pi/.firewalla/config/unbound_local/00-blocktop-allow.conf; L='    local-
 ```
 
 - A `transparent` zone for the exact name beats a blocking parent zone (`rlcdn.com.`), so lookups resolve normally.
-- When the name *is* a blocklist zone, Unbound keeps whichever definition it loads first and warns about the duplicate. `unbound_local/*.conf` loads in name order, so keep `ALLOW_FILE` sorting before your blocklist files (the default starts with `00-`).
+- When the name *is* a blocklist zone, it is then defined twice. Unbound keeps one definition and warns about the duplicate; which one depends on file order and version (in a test with Unbound 1.19.2 the last file won). Run a list update after allowing such a name: update_dns.sh 3.2.7+ leaves names you allow out of its lists, so only your entry is left.
 - The persistent file takes effect at Unbound's next restart; the first command covers you until then.
 - Keeping allows in their own file means regenerating the blocklists never removes them (firewalla-huge-blocklists only replaces files it generated).
-- With firewalla-huge-blocklists: don't allow a name that is the **first entry** of one of its list files. Its update test checks that this name is still blocked, and aborts the update if it isn't. To undo, delete the line (and run `local_zone_remove <name>.` for the runtime entry).
+- To undo, delete the line (and run `local_zone_remove <name>.` for the runtime entry); the next list update blocks the name again.
 
 ## Firewalla quirks blocktop handles
 
@@ -106,8 +106,8 @@ F=/home/pi/.firewalla/config/unbound_local/00-blocktop-allow.conf; L='    local-
 - **The bundled `unbound-control` needs `LD_LIBRARY_PATH`** to find its own `libhiredis`.
 - **Firewalla can restart Unbound on its own.** That's harmless: Unbound appends to the same file.
 - **Each line names the matching local-zone**, e.g. `rlcdn.com.` for `id.rlcdn.com.`. The drill-down shows it and the list file that defines it (see [BLOCKLISTS.md](BLOCKLISTS.md)).
-- **Clocks.** Lines are stamped with the Firewalla's clock, the windows use this host's. A line more than a day ahead of this host's clock, or already older than `DAYS_KEEP_DATA`, is skipped and counted in the pull's warnings.
+- **Clocks.** Lines are stamped with the Firewalla's clock, the windows use this host's. Every pull first compares the two (`date +%s`): if they are more than a day apart, the pull fails with a `clock` error, nothing is read and nothing is pruned until they agree. Otherwise a host that started with a wrong date would skip every block for good and delete its history. A single line more than a day ahead, or already older than `DAYS_KEEP_DATA`, is skipped and counted in the pull's warnings.
 
 ## Package rule
 
-Never use apt or dpkg on the Firewalla. Package changes go through Firewalla's own `apt-get.sh`. blocktop needs no packages: `find`, `dd`, `head`, `tail`, `sha256sum`, `stat`, `ip`, `mv`, `rm`, `redis-cli` and the bundled `unbound-control` are already there.
+Never use apt or dpkg on the Firewalla. Package changes go through Firewalla's own `apt-get.sh`. blocktop needs no packages: `date`, `find`, `dd`, `head`, `tail`, `sha256sum`, `stat`, `ip`, `mv`, `rm`, `redis-cli` and the bundled `unbound-control` are already there.

@@ -42,6 +42,8 @@ def test_normalize_collapses_spaces() -> None:
         "17 4 * * mon",
         "17 4 * * $(id)",
         "17 */0 * * *",
+        "17 3/2 * * *",  # cron refuses a step after a single number, and with it the file
+        "17 5-2 * * *",
         "17 4 * * *;reboot",
     ],
 )

@@ -772,23 +772,25 @@ class QueryStats:
 def restarted(t0: int, up0: float | None, t1: int, up1: float | None) -> bool | None:
     """Did Unbound restart between two samples? ``None`` if either has no uptime.
 
-    Unbound started at ``t - up``; a start time that moved forward means a new process.
+    Unbound started at ``t - up``; a start time that moved forward means a new process. A
+    step of this host's clock moves it too, so a new process must also be younger than the
+    interval; without that a clock set forward counted every query since Unbound started
+    as new.
     """
     if up0 is None or up1 is None:
         return None
-    return (t1 - up1) - (t0 - up0) > RESTART_SLACK
+    return (t1 - up1) - (t0 - up0) > RESTART_SLACK and up1 <= t1 - t0 + RESTART_SLACK
 
 
 def _deltas(samples: Sequence[tuple[int, int, int, float | None]]) -> tuple[int, int]:
     """Sum counter increases between samples. After an Unbound restart the counters start
     from zero, so the later sample's value is the increase. A restart is known from the
-    uptime; for samples without one (before v8), from a counter that went down.
+    uptime, or (always, also for samples from before v8) from a counter that went down.
     """
     queries = hits = 0
     for (t0, q0, h0, up0), (t1, q1, h1, up1) in itertools.pairwise(samples):
         restart = restarted(t0, up0, t1, up1)
-        if restart is None:
-            restart = q1 < q0 or h1 < h0
+        restart = bool(restart) or q1 < q0 or h1 < h0
         queries += q1 if restart else q1 - q0
         hits += h1 if restart else h1 - h0
     return queries, hits
