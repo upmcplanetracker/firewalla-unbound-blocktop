@@ -4,7 +4,7 @@
 # (Dependabot keeps it current): python:3.13-slim-trixie@sha256:<digest>
 
 # ---------------------------------------------------------------- build ----
-FROM python:3.15-slim-trixie@sha256:b70a7fb3e60ceaf202ec9643be7d05cfddd334840ec58c54cda64242d743e41d AS build
+FROM python:3.15-slim-trixie@sha256:614f36057c9e5cc2d5e0f537d9e6986170e27bc010d05aefe969ab3e11da9f5f AS build
 ENV PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
     PYTHONDONTWRITEBYTECODE=1
@@ -20,7 +20,7 @@ RUN /opt/venv/bin/python -m compileall -q /app /opt/venv \
  && chmod 0755 /app/blocktop.sh
 
 # -------------------------------------------------------------- runtime ----
-FROM python:3.15-slim-trixie@sha256:b70a7fb3e60ceaf202ec9643be7d05cfddd334840ec58c54cda64242d743e41d
+FROM python:3.15-slim-trixie@sha256:614f36057c9e5cc2d5e0f537d9e6986170e27bc010d05aefe969ab3e11da9f5f
 LABEL org.opencontainers.image.title="blocktop" \
       org.opencontainers.image.description="htop-style TUI of what Unbound on Firewalla blocks" \
       org.opencontainers.image.source="https://github.com/upmcplanetracker/firewalla-unbound-blocktop" \
