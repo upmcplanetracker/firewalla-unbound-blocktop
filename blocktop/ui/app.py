@@ -1246,7 +1246,7 @@ class BlocktopApp(App[None]):
         elif st.list_dup_zones:
             t.append(
                 f"\n {st.list_dup_zones:,} zones are in more than one list: Unbound uses the "
-                "file that sorts first; Overlap = blocks another list also has.",
+                "file that sorts last; Overlap = blocks another list also has.",
                 style="dim",
             )
         if self.manage_allowed:

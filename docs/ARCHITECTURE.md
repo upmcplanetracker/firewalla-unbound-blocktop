@@ -51,7 +51,7 @@ Any `blocks.log.<epoch>` files left over from a crash are finished off by the ne
 | `domains(domain, first_seen, last_seen, zone)` | First/last block within retention and the zone of the newest; feeds the New view and list attribution |
 | `lists(file, name, source, entries, zones, mtime, size, indexed, removed, is_list, generated)` | Every `.conf` seen in `LIST_DIR`; `is_list=0` for files without block zones, `removed` once the file is gone |
 | `list_zones(zone, file)` | Zone index of all lists, removed ones included until they age out |
-| `zone_owner(zone, file)` | The list Unbound uses per zone (first current file by name); rebuilt when an index changes |
+| `zone_owner(zone, file)` | The list Unbound uses per zone (last current file by name); rebuilt when an index changes |
 | `pulls` / `pull_requests` / `meta` | History, the UI→daemon queue, and status |
 | `alerts_sent(key, last_sent_utc)` | Alerts currently active and when each was last sent (dedup, cooldown, resolve) |
 | `acl_events(ts, domain, mac, ip)` | dnsmasq ACL log rows (`CLIENTS=on`), joined to blocks by (domain, ts ± 1); kept 3 h past the start of the last successful pull, 2 days at most |

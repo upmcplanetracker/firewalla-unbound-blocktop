@@ -6,8 +6,8 @@ Two forms are produced for the drill-down:
   reload (it also changes the type of an existing zone) but is lost when Unbound restarts.
 * **persistent**: an idempotent append of ``local-zone: "<name>." transparent`` to
   ``ALLOW_FILE``. The more specific zone wins over a blocking parent zone. For an exact
-  duplicate Unbound keeps only one definition, and which one depends on file order and
-  version; update_dns.sh 3.2.7+ therefore leaves allowed names out of its lists.
+  duplicate the file that sorts last wins, which is the blocklist, not ``00-…``;
+  update_dns.sh 3.2.7+ therefore leaves allowed names out of its lists.
 
 Domain names come from the Firewalla log, so they are untrusted: commands are only built
 for names made of letters, digits, ``-``, ``_`` and ``.``.

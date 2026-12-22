@@ -165,5 +165,5 @@ Done: v1 (§12/§14), v1.1 (§15), v1.2 (§16). Current: plan.md §18. Branch: `
 - [x] script 3.2.7: crontab copies, schedule check, `MAX_LIST_MB`, user-defined names, undo on TERM, `restart.pending`
 - [x] CI: image's Python version here; CI + Dependabot in the other repo
 - [x] tests, ruff/mypy, docs
-- [ ] on the Firewalla: which definition of a duplicate zone Unbound 1.26.1 keeps (zone owner with `DEDUPE=false`)
+- [x] on the Firewalla: Unbound 1.26.1 keeps the last definition of a duplicate zone; owner fixed, schema v9
 - [x] PRs → `main` (firewalla-huge-blocklists#35)

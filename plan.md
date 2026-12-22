@@ -638,6 +638,7 @@ Branches `fix/boundary-hardening-4` here and in firewalla-huge-blocklists. Fourt
 - **Edit lost track of when the connection stays down:** §37's re-read after a lost reply fails if the connection is still gone; the in-flight marker was cleared anyway, so a live edit never showed as pending. Fix: keep the marker until the file could be read.
 - **Refused log rename:** failed the whole pull although its blocks were stored, and stamped `last_rotate`. Now a rotation problem (warning and alert).
 - **Schedules cron refuses:** `17 3/2 * * *` passed; cron rejects the whole crontab for it.
+- **Wrong list credited (`DEDUPE=false`):** a zone in several files was credited to the first file by name; Unbound uses the last one (tested on the Firewalla's 1.26.1, 2026-12-22). Fixed; schema v9 rebuilds `zone_owner`, so history is corrected.
 - **UI/API during the first start:** a database file without tables yet raised; now "no daemon".
 
 ### firewalla-huge-blocklists (update_dns.sh 3.2.7)
@@ -653,5 +654,4 @@ Branches `fix/boundary-hardening-4` here and in firewalla-huge-blocklists. Fourt
 - firewalla-huge-blocklists: new CI (ShellCheck, full suite with a real Unbound) and Dependabot.
 
 ### Not changed (noted)
-- Zone owner with `DEDUPE=false`: `lists.py` credits the first file by name. Unbound 1.19.2 used the last one in a test; not checked on 1.26.1. With `DEDUPE=true` (default) a zone is in one generated file, so nothing changes.
 - `test_move_delete_and_confirm` failed once in a full run (`ScreenStackError`) and passed on its own: a timing-dependent test, on `main` too.

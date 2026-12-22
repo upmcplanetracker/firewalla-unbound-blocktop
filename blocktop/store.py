@@ -22,7 +22,7 @@ from blocktop.attribute import Attributor
 from blocktop.parse import Event
 from blocktop.sites import site_of
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 # Two samples whose Unbound start time (sample time - uptime) differs by more than this are
 # either side of a restart. Covers sampling latency; the Firewalla/host clock offset cancels.
 RESTART_SLACK = 60
@@ -145,7 +145,7 @@ CREATE TABLE IF NOT EXISTS list_zones(
     file TEXT NOT NULL,
     PRIMARY KEY(zone, file)
 ) WITHOUT ROWID;
--- The list Unbound actually uses for each zone (first current file by name).
+-- The list Unbound actually uses for each zone (last current file by name).
 CREATE TABLE IF NOT EXISTS zone_owner(
     zone TEXT PRIMARY KEY,
     file TEXT NOT NULL
@@ -247,6 +247,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
     v6 drops placeholder MACs (``ff:ff:…``) from ``clients``: they were never one device.
     v7 adds ``manage_jobs`` and ``manage_events`` (created by the schema script).
     v8 adds ``qstats.up`` (Unbound's uptime per sample; old rows keep NULL).
+    v9 rebuilds ``zone_owner``: the last file that defines a zone owns it, not the first.
     """
     row = conn.execute("SELECT v FROM meta WHERE k='schema_version'").fetchone()
     version = int(row[0]) if row else 0
@@ -279,6 +280,8 @@ def _migrate(conn: sqlite3.Connection) -> None:
             conn.execute(
                 "DELETE FROM clients WHERE mac IN ('ff:ff:ff:ff:ff:ff', '00:00:00:00:00:00')"
             )
+        if version and version < 9:
+            rebuild_zone_owner(conn)
         meta_set(conn, schema_version=SCHEMA_VERSION)
 
 
@@ -1006,13 +1009,14 @@ def list_mark_removed(conn: sqlite3.Connection, file: str, now: int) -> None:
 def rebuild_zone_owner(conn: sqlite3.Connection) -> None:
     """Recompute which list owns each zone and the cross-list duplicate count.
 
-    Owner = the current file that sorts first (Unbound loads ``*.conf`` in name order and
-    keeps the first definition); removed lists only own zones no current list has.
+    Owner = the current file that sorts last (Unbound loads ``*.conf`` in name order and the
+    last definition wins; checked on 1.26.1 and 1.19.2); removed lists only own zones no
+    current list has.
     """
     conn.execute("DELETE FROM zone_owner")
     conn.execute(
         "INSERT INTO zone_owner(zone, file)"
-        " SELECT lz.zone, substr(MIN((CASE WHEN l.removed IS NULL THEN '0' ELSE '1' END)"
+        " SELECT lz.zone, substr(MAX((CASE WHEN l.removed IS NULL THEN '1' ELSE '0' END)"
         " || lz.file), 2)"
         " FROM list_zones lz JOIN lists l ON l.file = lz.file GROUP BY lz.zone"
     )
