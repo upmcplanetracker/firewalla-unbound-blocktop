@@ -274,8 +274,8 @@ async def test_lists_view_drill_and_tags(make_env) -> None:  # type: ignore[no-u
         await pilot.pause()
         table = app.query_one("#lists-table")
         rows = [[str(c) for c in table.get_row_at(i)] for i in range(table.row_count)]
-        assert [r[0] for r in rows] == ["oisd_big", "hagezi_pro", "(unlisted)"]
-        assert rows[0][1] == "2 · 50%" and rows[1][1] == "1 · 25%"
+        assert [r[0] for r in rows] == ["hagezi_pro", "oisd_big", "(unlisted)"]
+        assert rows[0][1] == "1 · 25%" and rows[1][1] == "2 · 50%"
         assert "zones are in more than one list" in str(app.query_one("#lists-summary").render())
         await pilot.press("1", "g", "t")  # flat domains with list tags
         await pilot.pause()
