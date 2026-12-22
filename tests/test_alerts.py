@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import http.server
 import json
 import threading
@@ -10,7 +11,7 @@ from typing import ClassVar
 
 import pytest
 
-from blocktop import alerts, store
+from blocktop import alerts, listmgr, store
 from blocktop.alerts import Alert
 
 H = 3600
@@ -124,3 +125,59 @@ def test_webhook_delivery(make_env, capture) -> None:  # type: ignore[no-untyped
 def test_token_masked_in_summary(make_env) -> None:  # type: ignore[no-untyped-def]
     cfg = make_env(NOTIFY_TOKEN="secret123").cfg  # noqa: S106 - test value
     assert ("NOTIFY_TOKEN", "***", "set") in cfg.settings
+
+
+# ------------------------------------------------------------------ blocklists
+
+
+def _lists_meta(at: int, *, error: str | None = None, **over: object) -> dict[str, str]:
+    row = listmgr.ListRow("oisd_big", "https://e.example/x", "o.conf", True, 1, 9, 0, False, "ok")
+    if over.pop("stale", False):
+        row = dataclasses.replace(row, stale=True, age_days=12)
+    st = listmgr.ListsStatus(
+        version="3.2.7", env_file="", env_errors=0, unbound_running=True, last_run_ts=at,
+        last_run_result="ok", pending_install=False, rolled_back=False, running=False,
+        schedule_cron="17 4 * * *", schedule_live=True, stale_days=8, lists=(row,),
+    )  # fmt: skip
+    st = dataclasses.replace(st, **over)  # type: ignore[arg-type]
+    meta = {"last_success": str(at), "lm_status": json.dumps({"at": at, **dataclasses.asdict(st)})}
+    return meta | ({"lm_error": error} if error else {})
+
+
+@pytest.mark.parametrize(
+    ("over", "keys"),
+    [
+        ({}, set()),
+        ({"last_run_result": "partial: 1 problem(s)"}, set()),  # turns stale if it goes on
+        ({"stale": True}, {"lists_stale"}),
+        ({"last_run_result": "config test failed"}, {"lists_update"}),
+        ({"last_run_result": "rolled back", "rolled_back": True}, {"lists_update"}),
+        ({"pending_install": True}, {"lists_update"}),
+        ({"pending_install": True, "running": True}, set()),  # an install in progress
+        ({"env_errors": 2}, {"lists_env"}),
+        ({"error": "network: down"}, set()),  # just now
+    ],
+)
+def test_list_conditions(make_env, over, keys) -> None:  # type: ignore[no-untyped-def]
+    cfg = make_env(LIST_MANAGE="on").cfg
+    now = 1000 * H
+    assert set(alerts.evaluate(cfg, _lists_meta(now, **over), now, 0)) == keys
+
+
+def test_list_alert_text_and_switches(make_env) -> None:  # type: ignore[no-untyped-def]
+    now = 1000 * H
+    cfg = make_env(LIST_MANAGE="on").cfg
+    active = alerts.evaluate(cfg, _lists_meta(now, stale=True, schedule_cron=None), now, 0)
+    assert "oisd_big (12 d)" in active["lists_stale"].message
+    assert "No automatic update is scheduled" in active["lists_stale"].message
+    meta = _lists_meta(now - 5 * H, error="network: down") | {"last_success": str(now)}
+    assert set(alerts.evaluate(cfg, meta, now, 0)) == {"lists_status"}
+    assert alerts.evaluate(cfg, {"last_success": str(now), "lm_status": "{}"}, now, 0) == {}
+    off = dataclasses.replace(cfg, notify_lists=False)
+    assert alerts.evaluate(off, _lists_meta(now, stale=True), now, 0) == {}
+    assert (
+        alerts.evaluate(
+            dataclasses.replace(cfg, list_manage=False), _lists_meta(now, stale=True), now, 0
+        )
+        == {}
+    )

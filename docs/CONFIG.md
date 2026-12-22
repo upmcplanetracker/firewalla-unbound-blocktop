@@ -135,8 +135,31 @@ Off until `NOTIFY_URL` is set. Checked once a minute from the daemon's own statu
 | `NOTIFY_TOKEN` | _(empty)_ | Sent as `Authorization: Bearer …`. Masked in the startup summary; prefer `NOTIFY_TOKEN_FILE` |
 | `NOTIFY_STALE_HOURS` | `3` | Alert when no pull has succeeded for this long (counted from daemon start if it never succeeded) |
 | `NOTIFY_COOLDOWN_HOURS` | `6` | Re-send an alert that is still active at most this often |
+| `NOTIFY_LISTS` | `true` | Also alert on blocklist problems. Needs `LIST_MANAGE=on`, which is what reads `update_dns.sh`'s status |
 
 Conditions: `stale`, `breaker` (circuit breaker open), `rotation` (checksum mismatch, `log_reopen` failed, or an interrupted rotation that could not be undone), `disk` (`MIN_FREE_MB` reached). Each sends once, reminds after the cooldown while still active, and sends one "resolved" message when it clears. A failed send is retried a minute later.
+
+With `LIST_MANAGE=on` also:
+
+| Key | When |
+|---|---|
+| `lists_stale` | A list has had no successful update for longer than the script's `STALE_DAYS` (8) |
+| `lists_update` | The last run failed its config test, was rolled back, or was interrupted while installing |
+| `lists_env` | `blocklists.env` has lines the script skips |
+| `lists_status` | The script has not answered for `NOTIFY_STALE_HOURS` |
+
+One failed download is not an alert: the list keeps its previous version, and `lists_stale` follows if it goes on.
+
+## Re-importing from the raw logs
+
+`LOG_DIR` holds exact copies of the block log for `DAYS_KEEP_DATA`. If the database was lost, restored from an old backup, or is missing blocks, add what it lacks:
+
+```bash
+podman exec blocktop blocktop reimport --dry-run   # only says how many
+podman exec blocktop blocktop reimport
+```
+
+It only ever adds, and running it again adds nothing. With a new database, let one pull finish first. A month of logs (265 MB) took about 30 seconds in a test; pulls wait meanwhile. Re-imported blocks have no device (**unknown client**), and the live view is not refilled. Leave `DEDUP_SECONDS` as it was when the blocks were stored.
 
 ## Log handling on the Firewalla
 

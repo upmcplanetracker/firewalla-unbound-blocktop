@@ -167,3 +167,13 @@ Done: v1 (§12/§14), v1.1 (§15), v1.2 (§16). Current: plan.md §18. Branch: `
 - [x] tests, ruff/mypy, docs
 - [x] on the Firewalla: Unbound 1.26.1 keeps the last definition of a duplicate zone; owner fixed, schema v9
 - [x] PRs → `main` (firewalla-huge-blocklists#35)
+
+## §41 list alerts, re-import, log guard (v2.4.0)
+- [x] plan (§41)
+- [x] alerts from the list snapshot, `NOTIFY_LISTS`
+- [x] `blocktop reimport [--dry-run]`
+- [x] `firewalla/blocktop-log-guard.sh`, ShellCheck in CI
+- [x] refreshes stop while the app closes
+- [x] tests, ruff/mypy, docs
+- [ ] log guard on the Firewalla
+- [x] PR (stacked on #63)

@@ -105,6 +105,7 @@ class Config:
     notify_token: str
     notify_stale_hours: int
     notify_cooldown_hours: int
+    notify_lists: bool
     # Storage
     log_dir: Path
     db_path: Path
@@ -448,6 +449,7 @@ def load(env: Mapping[str, str] | None = None, *, require_ssh: bool = True) -> C
         notify_token=e.str_("NOTIFY_TOKEN", "", _SAFE_TOKEN),
         notify_stale_hours=e.int_("NOTIFY_STALE_HOURS", 3, 1, 168),
         notify_cooldown_hours=e.int_("NOTIFY_COOLDOWN_HOURS", 6, 1, 168),
+        notify_lists=e.bool_("NOTIFY_LISTS", True),
         log_dir=Path(e.str_("LOG_DIR", "/data/logs")),
         db_path=Path(e.str_("DB_PATH", "/data/db/blocktop.db")),
         days_keep_data=e.int_("DAYS_KEEP_DATA", 30, 1, 365),
