@@ -99,7 +99,7 @@ def check(conn: sqlite3.Connection, cfg: Config, now: int, started: int, send: S
     cooldown = cfg.notify_cooldown_hours * 3600
     for key, alert in active.items():
         last = sent.get(key)
-        if last is not None and now - last < cooldown:
+        if last is not None and 0 <= now - last < cooldown:  # negative: clock was ahead
             continue
         if _deliver(send, alert, resolved=False):
             conn.execute(

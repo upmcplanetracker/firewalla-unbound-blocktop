@@ -275,13 +275,13 @@ async def test_lists_view_drill_and_tags(make_env) -> None:  # type: ignore[no-u
         table = app.query_one("#lists-table")
         rows = [[str(c) for c in table.get_row_at(i)] for i in range(table.row_count)]
         assert [r[0] for r in rows] == ["hagezi_pro", "oisd_big", "(unlisted)"]
-        assert rows[0][1] == "2 · 50%" and rows[1][1] == "1 · 25%"
+        assert rows[0][1] == "1 · 25%" and rows[1][1] == "2 · 50%"
         assert "zones are in more than one list" in str(app.query_one("#lists-summary").render())
         await pilot.press("1", "g", "t")  # flat domains with list tags
         await pilot.pause()
         t1 = app.query_one("#t-1h")
         labels = {str(t1.get_row_at(i)[1]) for i in range(t1.row_count)}
-        assert "shared.example · hagezi_pro" in labels and "other.unlisted.example" in labels
+        assert "shared.example · oisd_big" in labels and "other.unlisted.example" in labels
         app.query_one("#t-1h").focus()
         for i in range(t1.row_count):
             if str(t1.get_row_at(i)[1]).startswith("shared.example"):
@@ -289,7 +289,7 @@ async def test_lists_view_drill_and_tags(make_env) -> None:  # type: ignore[no-u
         await pilot.press("enter")
         await pilot.pause()
         text = str(app.screen.query_one("#drill-lists").render())
-        assert text == "Lists: hagezi_pro (used), oisd_big"
+        assert text == "Lists: oisd_big (used), hagezi_pro"
 
 
 def test_view_bar_menu_style() -> None:

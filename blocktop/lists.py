@@ -13,9 +13,9 @@ name falls back to the file name. Attribution happens at query time (see
 and follows list changes. A list whose file disappears is kept, marked removed, until it
 ages out of ``DAYS_KEEP_DATA``.
 
-Which list "owns" a zone that several files define: Unbound keeps the first definition it
-loads, and ``unbound_local/*.conf`` loads in file-name order, so the owner is the
-current file that sorts first (removed lists only own zones no current list has).
+Which list "owns" a zone that several files define: with Unbound the last definition wins
+(checked on 1.26.1 and 1.19.2), and ``unbound_local/*.conf`` loads in file-name order, so the
+owner is the current file that sorts last (removed lists only own zones no current list has).
 """
 
 from __future__ import annotations

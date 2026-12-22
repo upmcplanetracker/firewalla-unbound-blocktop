@@ -87,12 +87,25 @@ def test_attribution_without_dedupe(make_env) -> None:  # type: ignore[no-untype
     env.puller(conn).pull()
     assert store.meta_get(conn, "list_dup_zones") == "1"  # shared.example
     top = {c.name: (c.blocks, c.overlap) for c in store.lists_top(conn, 0)}
-    assert top["hagezi_pro"] == (4, 0)  # hagezi_pro.conf sorts first: Unbound uses it
-    assert top["oisd_big"] == (1, 1)  # mal.example, plus shared.example as overlap
+    assert top["hagezi_pro"] == (3, 1)  # shared.example only as overlap …
+    assert top["oisd_big"] == (2, 0)  # … oisd_big.conf sorts last: Unbound uses it
     assert store.zone_lists(conn, ["shared.example"])["shared.example"] == [
-        ("hagezi_pro", True, False),
-        ("oisd_big", False, False),
+        ("oisd_big", True, False),
+        ("hagezi_pro", False, False),
     ]
+
+
+def test_upgrade_corrects_the_owner(make_env) -> None:  # type: ignore[no-untyped-def]
+    env = make_env()
+    _install(env, "nodedupe")
+    _blocks(env)
+    conn = env.conn()
+    env.puller(conn).pull()
+    conn.execute("UPDATE zone_owner SET file='hagezi_pro.conf' WHERE zone='shared.example'")
+    store.meta_set(conn, schema_version=8)
+    conn.close()
+    conn = env.conn()
+    assert store.owner_names(conn, ["shared.example"]) == {"shared.example": "oisd_big"}
 
 
 def test_history_attributed_once_indexed(make_env) -> None:  # type: ignore[no-untyped-def]

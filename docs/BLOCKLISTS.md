@@ -54,7 +54,7 @@ Every block line names the local-zone that matched (`rlcdn.com.` for `id.rlcdn.c
 - your whole history is attributed as soon as the lists are indexed;
 - when lists change, the labels follow.
 
-**Zone in several lists.** Unbound keeps the first definition it loads, and `unbound_local/*.conf` loads in file-name order. The list blocktop credits ("used") is therefore the current file that sorts first. Other lists holding the same zone show it as **Overlap**.
+**Zone in several lists.** `unbound_local/*.conf` loads in file-name order and the last definition wins (checked on Unbound 1.26.1). The list blocktop credits ("used") is therefore the current file that sorts last. Other lists holding the same zone show it as **Overlap**. Up to v2.3.0 blocktop credited the first one; the upgrade corrects the whole history.
 
 **DEDUPE (update_dns.sh default `true`).** update_dns.sh writes each domain only to the first list in `blocklists.env` that has it, and drops subdomains whose parent is blocked anyway. So every zone is in exactly one file and attribution is exact, but a list is only credited with what the lists above it don't already block: the Lists view shows **what each list adds, in your `blocklists.env` order**. To judge a list on its own, move it to the top of `blocklists.env` (or set `DEDUPE=false`) for a day. With `DEDUPE=false`, the "used" list follows file-name order, not `blocklists.env` order.
 
@@ -68,7 +68,7 @@ Every block line names the local-zone that matched (`rlcdn.com.` for `id.rlcdn.c
 | Rename a list | The old name becomes removed, the new name current |
 | Merge several lists into one file | One list (blocktop sees files, not sources) |
 
-**Allowing with the drill-down's allow file:** `update_dns.sh` never touches `00-blocktop-allow.conf` (it only replaces files it generated), so allows survive updates. Don't allow a name that is the first entry of one of its list files: its config test probes that name and aborts the update if it isn't blocked.
+**Allowing with the drill-down's allow file:** `update_dns.sh` never touches `00-blocktop-allow.conf` (it only replaces files it generated), so allows survive updates. From update_dns.sh 3.2.7 the next update also leaves allowed names out of its lists. Older versions keep the name in both files. The file that sorts last wins, so the list overrides the allow once Unbound restarts. If you build your lists another way, point `ALLOW_FILE` at a name that sorts after them (e.g. `zz-blocktop-allow.conf`).
 
 `(unlisted)`: blocks whose zone is in no indexed file, e.g. zones added by hand elsewhere, a list deleted before blocktop indexed it, or `LISTS_ENABLED=false`. A common cause is a list that was installed and removed again between two pulls (for example turned on and off while trying it): its few blocks can never be matched. The Lists view hides the row while it is under `LISTS_UNLISTED_MIN_PCT` (1%) of every window, and the blocks age out after `DAYS_KEEP_DATA`.
 

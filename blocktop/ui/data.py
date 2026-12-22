@@ -207,10 +207,15 @@ class Reader:
     def conn(self) -> sqlite3.Connection | None:
         """Read-only connection, or ``None`` until the DB exists."""
         if self._conn is None and self.cfg.db_path.exists():
+            conn = None
             try:
-                self._conn = store.connect_ro(self.cfg.db_path)
+                conn = store.connect_ro(self.cfg.db_path)
+                conn.execute("SELECT 1 FROM meta LIMIT 1")  # the daemon is still creating it?
             except sqlite3.Error:
-                self._conn = None
+                if conn is not None:
+                    conn.close()
+            else:
+                self._conn = conn
         return self._conn
 
     def close(self) -> None:
