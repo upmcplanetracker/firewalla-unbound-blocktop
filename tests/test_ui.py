@@ -454,3 +454,15 @@ def test_unlisted_row_hidden_while_tiny() -> None:
     assert show(app(0), big, totals)  # 0 = always
     assert show(app(1), counts(500, 19_380), totals)
     assert not show(app(0), {"24h": {}}, {"24h": 0})  # nothing unlisted: nothing to show
+
+
+async def test_timers_that_fire_during_shutdown_do_nothing(make_env) -> None:  # type: ignore[no-untyped-def]
+    """The screens go before the timers; a refresh in between raised ScreenStackError."""
+    env = make_env()
+    env.conn()
+    app = BlocktopApp(env.cfg)
+    async with app.run_test(size=(180, 40)) as pilot:
+        await pilot.pause()
+    app._bt_tick_header()
+    app._bt_auto_refresh()
+    app.refresh_data()

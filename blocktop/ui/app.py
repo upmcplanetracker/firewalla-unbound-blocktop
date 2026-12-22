@@ -966,13 +966,19 @@ class BlocktopApp(App[None]):
     # ------------------------------------------------------------- refresh
 
     def _bt_tick_header(self) -> None:
-        # Timers can fire while the app is tearing down its screens: skip, don't crash.
+        if self._bt_closing():
+            return
         with contextlib.suppress(NoMatches):
             width = self._bt_width or self.size.width or None
             self.query_one("#status", Static).update(
                 header_text(self.reader, width, paused=self.paused)
             )
         self._bt_mark_toggle_keys()
+
+    def _bt_closing(self) -> bool:
+        """The app is shutting down: its screens go before its timers, and a refresh that
+        fires in between ended a clean quit with a ``ScreenStackError``."""
+        return not self.is_running
 
     def _bt_auto_refresh(self) -> None:
         if not self.paused:
@@ -981,6 +987,8 @@ class BlocktopApp(App[None]):
 
     def refresh_data(self) -> None:
         """Reload whichever view is active."""
+        if self._bt_closing():
+            return
         self._bt_tick_header()
         views = view_bar(self.view, self._bt_key_color())
         if self.paused:

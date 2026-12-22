@@ -654,4 +654,12 @@ Branches `fix/boundary-hardening-4` here and in firewalla-huge-blocklists. Fourt
 - firewalla-huge-blocklists: new CI (ShellCheck, full suite with a real Unbound) and Dependabot.
 
 ### Not changed (noted)
-- `test_move_delete_and_confirm` failed once in a full run (`ScreenStackError`) and passed on its own: a timing-dependent test, on `main` too.
+- `test_move_delete_and_confirm` failed once in a full run (`ScreenStackError`): see §41.
+
+## 41. List alerts, re-import, log guard (v2.4.0, 2026-12-22)
+Branch `feat/alerts-reimport-log-guard`, stacked on §40.
+
+- **List alerts:** `alerts._lists` reads the worker's `lm_status` snapshot: `lists_stale`, `lists_update`, `lists_env`, `lists_status`. "partial" alone is no alert (one failed download keeps the old copy). `NOTIFY_LISTS=off` turns them off; without `LIST_MANAGE` there is no snapshot, so none.
+- **`blocktop reimport`:** parses the mirrors into temp tables beside the database (a month: 83 MB RSS, under the 256 MB limit) and adds the difference per (minute, name, zone, type, action), summed over clients, in one transaction. Additive instead of a rebuild because devices and clients exist only in the database. A tracked mirror counts up to its committed length; a second mirror of the same file (lost database) is recognised by its bytes. Runs under the pull lock.
+- **Log guard:** a script for the Firewalla, installed by the user, not by blocktop. It uses blocktop's own part names, so they are imported later. Two rotations at once would make blocktop re-read a file, so it only acts on a log blocktop would have rotated long ago (over 48 h old, or over twice `REMOTE_MAX_MB`).
+- **Shutdown race:** the flaky `test_move_delete_and_confirm`. Textual removes the screens before the app's timers stop; a refresh in between raised `ScreenStackError`. Refreshes now stop once the app is closing.

@@ -65,6 +65,27 @@ If `log_reopen` fails, the rename is undone straight away, so Unbound never writ
 
 Set `REMOTE_DELETE=false` for strictly read-only operation. You then own log growth on the Firewalla.
 
+## Optional: keep the log bounded while blocktop is away
+
+Only blocktop rotates the log, so it grows for as long as blocktop is down, on a partition of about 700 MB. [`firewalla/blocktop-log-guard.sh`](../firewalla/blocktop-log-guard.sh) is a small script you can install on the Firewalla for that case. Hourly, it:
+
+- cuts the log into `blocks.log.<epoch>` parts once it is over 100 MB and more than 48 h old, or over 200 MB. blocktop imports these parts when it is back;
+- deletes the oldest part only when everything together is over 400 MB, and notes it in `/log/blocktop/dropped.log`.
+
+It does nothing while blocktop runs. Install it as `pi` on the Firewalla:
+
+```bash
+S=~/.firewalla/config/blocktop-log-guard.sh
+curl -fo "$S" https://raw.githubusercontent.com/upmcplanetracker/firewalla-unbound-blocktop/main/firewalla/blocktop-log-guard.sh && chmod +x "$S"
+L="23 * * * * $S >/dev/null 2>&1"
+C=~/.firewalla/config/user_crontab                                            # survives reboots
+grep -qF blocktop-log-guard "$C" 2>/dev/null || printf '\n%s\n' "$L" >> "$C"
+T=$(mktemp); crontab -l > "$T" && { grep -qF blocktop-log-guard "$T" || { echo "$L" >> "$T" && crontab "$T"; }; }; rm -f "$T"   # active now
+"$S"; echo "exit $?"                                                          # 0
+```
+
+To change a limit, put it in front of the command in both crontabs, e.g. `LOG_GUARD_MAX_MB=300`. Keep `LOG_GUARD_MAX_MB` at 4 times `REMOTE_MAX_MB` or more, and `LOG_GUARD_AGE_HOURS` (48) above `REMOTE_ROTATE_HOURS`.
+
 ## Managing lists (`LIST_MANAGE=on`)
 
 Only with `LIST_MANAGE=on`. `<S>` is `LIST_SCRIPT`, `<E>` is `LIST_ENV_FILE`, both validated paths and quoted.

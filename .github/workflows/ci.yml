@@ -46,6 +46,7 @@ jobs:
       - name: Install (hash-pinned)
         run: |
           python -m pip install --require-hashes --no-deps --only-binary=:all: -r requirements-dev.txt
+      - run: shellcheck firewalla/*.sh
       - run: ruff check .
       - run: ruff format --check .
       - run: mypy

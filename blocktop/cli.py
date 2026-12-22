@@ -7,6 +7,8 @@
 ``blocktop healthcheck``  exit 0 if the daemon heartbeat is fresh
 ``blocktop check-config`` validate the environment and exit
 ``blocktop forget-clients`` delete every stored client (MACs, IPs, per-device counts)
+``blocktop reimport``     add blocks the raw log mirrors have but the database lacks
+                          (``--dry-run``: only say how many)
 """
 
 from __future__ import annotations
@@ -258,6 +260,40 @@ def _forget_clients() -> int:
     return 0
 
 
+def _reimport(dry_run: bool = False) -> int:
+    cfg = _load(require_ssh=False)
+    _logging(cfg.log_level, cfg.tz)
+    from blocktop import reimport, store  # noqa: PLC0415
+
+    if not cfg.db_path.exists():
+        print("no database yet: start the daemon and wait for a pull first", file=sys.stderr)
+        return 1
+    conn = store.connect_rw(cfg.db_path)
+    try:
+        res = reimport.run(cfg, conn, dry_run=dry_run)
+    except reimport.ReimportError as exc:
+        print(f"blocktop: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        conn.close()
+    print(
+        f"read {res.files} mirror files: {res.lines:,} lines, {res.errors:,} unreadable, "
+        f"{res.outside:,} outside DAYS_KEEP_DATA"
+    )
+    if res.duplicates:
+        print(f"left out as copies: {', '.join(res.duplicates)}")
+    verb = "would add" if dry_run else "added"
+    if res.oldest is None or res.newest is None:
+        print(f"{verb} nothing: the database has every block in the mirrors")
+        return 0
+    first, last = (
+        datetime.fromtimestamp(t, cfg.tz).strftime("%Y-%m-%d %H:%M")
+        for t in (res.oldest, res.newest)
+    )
+    print(f"{verb} {res.added:,} blocks of {res.domains:,} domains ({first} to {last})")
+    return 0
+
+
 _COMMANDS = {
     "ui": _ui,
     "tui": _ui,
@@ -268,12 +304,18 @@ _COMMANDS = {
     "healthcheck": _healthcheck,
     "check-config": _check_config,
     "forget-clients": _forget_clients,
+    "reimport": _reimport,
 }
 
 
 def main(argv: list[str] | None = None) -> int:
     """Dispatch a subcommand (default: ``ui``)."""
     args = sys.argv[1:] if argv is None else argv
+    if args == ["reimport", "--dry-run"]:
+        return _reimport(dry_run=True)
+    if args[:1] == ["reimport"] and len(args) > 1:  # a mistyped --dry-run must not write
+        print("usage: blocktop reimport [--dry-run]", file=sys.stderr)
+        return 2
     handler = _COMMANDS.get(args[0] if args else "ui")
     if handler is None:
         print(__doc__, file=sys.stderr)
