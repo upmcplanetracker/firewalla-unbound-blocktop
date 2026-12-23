@@ -3,9 +3,8 @@
 Per remote inode we track ``offset`` (bytes ingested) and a head hash that
 detects inode reuse. Each chunk: read bytes over SSH → keep complete lines →
 append to the local mirror (fsync) → parse → commit counts + offset + committed
-mirror length in one SQLite transaction. On restart the mirror is truncated to
-its committed length, so a crash between the append and the commit is replayed
-exactly once.
+mirror length in one SQLite transaction. Each append starts at the committed
+length, so a crash between the append and the commit is replayed exactly once.
 
 Remote lifecycle (the only remote writes): rename active → ``log_reopen`` →
 drain the rotated file → compare remote vs mirror sha256 → delete remote copy.
@@ -51,6 +50,8 @@ MAX_ERROR_SAMPLES_LOGGED = 5
 NAMES_BATCH = 200  # MACs per redis-cli call (keeps the remote command line short)
 # Block lines further ahead of the local clock than this are a wrong clock, not data.
 MAX_CLOCK_SKEW_SECONDS = 86400
+# ``rotation_status`` while the active log is gone and Unbound could not be told to reopen it.
+LOG_MISSING = "disabled: the block log is missing and log_reopen failed"
 
 
 class PullBusyError(Exception):
@@ -144,7 +145,12 @@ def _fsync_dir(path: Path) -> None:
 
 
 def reconcile_mirrors(conn: sqlite3.Connection, log_dir: Path | None = None) -> list[str]:
-    """Truncate mirrors to their committed length (crash recovery).
+    """Check every mirror against its committed length at start.
+
+    Bytes beyond it are left alone. After a crash between the append and the commit, the next
+    pull reads them again and overwrites them (:meth:`Puller._append_mirror`). After an older
+    copy of the database was restored they may be the only copy left of blocks already deleted
+    on the Firewalla, which ``blocktop reimport`` adds; cutting them off here lost them.
 
     Returns warnings for mirrors that are shorter than committed (deleted, damaged by
     hand, or lost in a power cut); a rotated file whose mirror is short is re-fetched from
@@ -164,11 +170,12 @@ def reconcile_mirrors(conn: sqlite3.Connection, log_dir: Path | None = None) -> 
             continue
         actual = path.stat().st_size
         if actual > fs.mirror_size:
-            with path.open("r+b") as fh:
-                fh.truncate(fs.mirror_size)
-                fh.flush()
-                os.fsync(fh.fileno())
-            log.info("truncated %s from %d to committed %d", path.name, actual, fs.mirror_size)
+            log.info(
+                "%s holds %d bytes the database does not have: an interrupted pull (read again "
+                "now) or a restored database (run `blocktop reimport`)",
+                path.name,
+                actual - fs.mirror_size,
+            )
         elif actual < fs.mirror_size:
             warnings.append(f"mirror shorter than committed: {path.name}")
     return warnings
@@ -265,17 +272,21 @@ class Puller:
         if self.cfg.allow_list_enabled:
             self._read_allow_list()
         remote_files = self.remote.list_files()
+        rotated_done = True
         if self.cfg.remote_delete:
             remote_files = self._recover_rotation(remote_files, stats)
+            remote_files, rotated_done = self._reopen_missing_log(remote_files, stats)
         if self.cfg.clients_enabled:
             # After `find`: the ACL lines for every block up to those sizes are local below.
             self._poll_acl()
-        self._sync(remote_files, stats, now, deadline, first_run)
+        self._sync(remote_files, stats, now, deadline, first_run, rotated_done=rotated_done)
         if store.meta_get(self.conn, "initialized") is None:
             store.meta_set(self.conn, initialized=now, last_rotate=now)
 
         if self.cfg.remote_delete:
             self._maybe_rotate(remote_files, stats, deadline)
+        elif not self._has_active(remote_files):
+            stats.warnings.append(f"{self.cfg.fw_log_name} not found on Firewalla")
 
         if self.cfg.lists_enabled:
             self._index_lists()
@@ -442,15 +453,23 @@ class Puller:
         now: int,
         deadline: float,
         first_run: bool,
+        *,
+        rotated_done: bool = True,
     ) -> None:
-        states = {fs.inode: fs for fs in store.file_states(self.conn)}
+        """Ingest every listed file. ``rotated_done`` False: Unbound may still be writing to the
+        newest rotated file, so none is read to a partial last line or deleted."""
+        every = store.file_states(self.conn, include_closed=True)
+        states = {fs.inode: fs for fs in every if not fs.closed}
+        closed = {fs.inode: fs for fs in every if fs.closed}
         # Rotated (oldest first) before active, so events ingest in time order.
         ordered = sorted(remote_files, key=lambda f: (f.name == self.cfg.fw_log_name, f.name))
         present = set()
         for rf in ordered:
             present.add(rf.inode)
-            fs = self._state_for(rf, states.get(rf.inode), now, first_run, stats)
-            final = self.remote.is_rotated(rf.name)
+            fs = self._returned(rf, closed.get(rf.inode), stats) or self._state_for(
+                rf, states.get(rf.inode), now, first_run, stats
+            )
+            final = self.remote.is_rotated(rf.name) and rotated_done
             self._drain(fs, rf.size, final, stats, deadline)
             if final and self.cfg.remote_delete:
                 self._finalise_rotated(fs, rf, stats)
@@ -478,6 +497,24 @@ class Puller:
             first_seen=now,
             last_seen=now,
         )
+
+    def _returned(self, rf: RemoteFile, fs: FileState | None, stats: PullStats) -> FileState | None:
+        """The position of a file that was missing from an earlier listing and is back.
+
+        A listing can miss a file for a moment (renamed while ``find`` read the directory, the
+        log directory not mounted yet), which closed it. Read as a new file, every block in it
+        was counted a second time. ``None`` if ``fs`` is not this file: an inode is reused after
+        a delete, so the start of the content has to match too.
+        """
+        if fs is None or rf.size < fs.offset:
+            return None
+        head_len, head_digest = _decode_head(fs.head_sha)
+        if not head_len or self.remote.head_sha(rf.name, head_len) != head_digest:
+            return None
+        stats.warnings.append(f"{rf.name} was missing and is back; continuing where it was left")
+        fs.closed = False
+        fs.name = rf.name
+        return fs
 
     def _state_for(
         self,
@@ -758,6 +795,48 @@ class Puller:
         fs.name = rf.name
         self._drain(fs, rf.size, True, stats, deadline)
         self._finalise_rotated(fs, rf, stats)
+
+    def _has_active(self, remote_files: list[RemoteFile]) -> bool:
+        return any(f.name == self.cfg.fw_log_name for f in remote_files)
+
+    def _reopen_missing_log(
+        self, remote_files: list[RemoteFile], stats: PullStats
+    ) -> tuple[list[RemoteFile], bool]:
+        """Make Unbound open its log again when the active file is gone.
+
+        Unbound keeps writing to the file it has open, so once that is renamed or deleted (by
+        hand, a clean-up of ``/log``, ``blocktop-log-guard.sh`` between its rename and reopen)
+        nothing it blocks can be read until it reopens the log: pulls stayed "ok" with no
+        blocks until Unbound next restarted. A renamed file also looks finished, and was deleted
+        with Unbound still writing to it.
+
+        Returns the new listing and whether rotated files are finished. Nothing is done before
+        a log was ever seen (logging not set up yet).
+        """
+        name = self.cfg.fw_log_name
+        if self._has_active(remote_files):
+            if store.meta_get(self.conn, "rotation_status") == LOG_MISSING:
+                store.meta_set(self.conn, rotation_status="ok")
+            return remote_files, True
+        if not remote_files and not store.file_states(self.conn, include_closed=True):
+            return remote_files, True
+        try:
+            self.remote.log_reopen()
+        except RemoteError as exc:
+            if exc.kind in CONNECTIVITY_KINDS:
+                raise
+            store.meta_set(self.conn, rotation_status=LOG_MISSING)
+            stats.warnings.append(f"{name} is missing, blocks are not being logged: {exc}")
+            return remote_files, False
+        remote_files = self.remote.list_files()
+        if self._has_active(remote_files):
+            stats.warnings.append(
+                f"{name} was missing (moved or deleted?); Unbound opened it again, blocks since "
+                "the last pull may be lost"
+            )
+            if store.meta_get(self.conn, "rotation_status") == LOG_MISSING:
+                store.meta_set(self.conn, rotation_status="ok")
+        return remote_files, True
 
     def _recover_rotation(
         self, remote_files: list[RemoteFile], stats: PullStats

@@ -161,9 +161,13 @@ class ListIndexer:
             if name not in present and not row.removed:
                 with store.transaction(self.conn):
                     store.list_mark_removed(self.conn, name, now)
+                    if row.is_list:
+                        store.meta_set(self.conn, zone_owner_stale=1)
                 if row.is_list:
                     result.removed.append(name)
-        if result.changed:
+        # The flag outlives a restart between an index change and the rebuild: the file is not
+        # read again then, and its blocks stayed credited to the old owner or "(unlisted)".
+        if result.changed or store.meta_get(self.conn, "zone_owner_stale"):
             with store.transaction(self.conn):
                 store.rebuild_zone_owner(self.conn)
         return result
@@ -198,6 +202,7 @@ class ListIndexer:
                     batch=INSERT_BATCH,
                 )
                 is_list = bool(zones) or parsed.generated
+                store.meta_set(self.conn, zone_owner_stale=1)
                 store.list_finish(
                     self.conn,
                     dataclasses.replace(

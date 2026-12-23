@@ -211,6 +211,12 @@ def _plan_truncated(
     return ([(old, 0, True)] if old else []) + [(cur, 0, False)], True
 
 
+def _dot1_is_new(conn: sqlite3.Connection, remote: Remote, old: RemoteFile | None) -> bool:
+    """Is ``.1`` another file than the one read to its end last (``acl_done``)?"""
+    head_len, digest = _decode_head(store.meta_get(conn, "acl_done"))
+    return bool(head_len) and old is not None and remote.acl_heads(head_len)[1] != digest
+
+
 def poll(conn: sqlite3.Connection, remote: Remote, cfg: Config, now: int) -> AclStats:
     """Read new ACL lines into ``acl_events`` / ``clients``. Raises :class:`RemoteError`."""
     stats = AclStats()
@@ -225,6 +231,10 @@ def poll(conn: sqlite3.Connection, remote: Remote, cfg: Config, now: int) -> Acl
         else None
     )
     plan, stats.gap = truncated or _plan(cur, old, inode, offset)
+    if stats.gap is False and inode == cur.inode and not offset and _dot1_is_new(conn, remote, old):
+        # Nothing was read of the current file yet, so there is no hash to notice that it was
+        # rotated since: its lines are in ``.1`` and were skipped without a gap.
+        plan, stats.gap = _plan(cur, old, -1, 0)
     resolver = NoMacResolver(remote, cfg)
     if stats.gap:
         since = int(store.meta_get(conn, "acl_read_ts", "0") or 0)
@@ -260,8 +270,10 @@ def poll(conn: sqlite3.Connection, remote: Remote, cfg: Config, now: int) -> Acl
             complete = False
             break
         if final:
-            # Done with the rotated file: continue from the current file.
-            store.meta_set(conn, acl_inode=cur.inode, acl_offset=0, acl_head=None)
+            # Done with the rotated file: continue from the current file. ``acl_done`` is what
+            # this ``.1`` begins with (see _dot1_is_new).
+            done = store.meta_get(conn, "acl_head")
+            store.meta_set(conn, acl_inode=cur.inode, acl_offset=0, acl_head=None, acl_done=done)
     if complete:
         # Gap recovery reaches back to this time, so only a poll that read everything it
         # planned may move it.
@@ -351,7 +363,7 @@ def _read(
             data = data[: cut + 1]
         rows = resolver.resolve(parse_chunk(data, stats))
         head: dict[str, object] = {}
-        if pos == 0 and not final:  # start of the current file: remember what it begins with
+        if pos == 0:  # start of the file: remember what it begins with
             first = data[:HEAD_BYTES]
             head["acl_head"] = f"{len(first)}:{hashlib.sha256(first).hexdigest()}"
         pos += len(data)

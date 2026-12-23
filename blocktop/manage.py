@@ -52,6 +52,17 @@ def _retry(fn: Callable[[], object], tries: int = 5, pause: float = 1.0) -> None
             return
 
 
+def _best_effort(fn: Callable[[], object], what: str) -> bool:
+    """:func:`_retry` for a write that comes after the job's real work: if the database stays
+    locked it is logged and given up, so a job that succeeded is not recorded as failed."""
+    try:
+        _retry(fn)
+    except sqlite3.OperationalError as exc:
+        log.warning("manage: %s not stored: %s", what, exc)
+        return False
+    return True
+
+
 def _dump(value: object) -> str:
     return json.dumps(value, separators=(",", ":"), default=str)
 
@@ -173,15 +184,18 @@ class ManageWorker:
             status = self.mgr.status()
             lines = self.mgr.list_env()
         except (ListMgrError, RemoteError) as exc:
-            store.meta_set(self.conn, lm_error=str(exc)[:300])
+            error = str(exc)[:300]
+            _best_effort(lambda: store.meta_set(self.conn, lm_error=error), "the last error")
             return False
-        store.meta_set(
-            self.conn,
-            lm_status=_dump({"at": int(self.clock()), **dataclasses.asdict(status)}),
-            lm_env=_dump([dataclasses.asdict(ln) for ln in lines]),
-            lm_error=None,
+        return _best_effort(
+            lambda: store.meta_set(
+                self.conn,
+                lm_status=_dump({"at": int(self.clock()), **dataclasses.asdict(status)}),
+                lm_env=_dump([dataclasses.asdict(ln) for ln in lines]),
+                lm_error=None,
+            ),
+            "the list status",
         )
-        return True
 
     # ------------------------------------------------------------ jobs
 
@@ -242,12 +256,13 @@ class ManageWorker:
             applied = envfile.sha(text)  # nothing pending now, so this file is what is live
             store.meta_set(self.conn, lm_applied_sha=applied)
         name, new_sha = str(p.get("name", "")), envfile.sha(new)
-        # Kept only while the outcome is unknown (this process died, or the Firewalla cannot
-        # be asked): then the file there is compared with new_sha later.
+        # Kept only while the outcome is unknown (this process died, the Firewalla cannot be
+        # asked) or not recorded (database locked): then the file there is compared with
+        # new_sha later.
         store.meta_set(
             self.conn, lm_edit_inflight=_dump({"job": job.id, "name": name, "sha": new_sha})
         )
-        settled = True
+        settled = False
         try:
             try:
                 res = self.mgr.apply_env(envfile.sha(text), new)
@@ -256,19 +271,24 @@ class ManageWorker:
                 # then the edit is live and must show as pending, or it is never applied.
                 try:
                     landed = envfile.sha(self.mgr.read_env()) == new_sha
+                    settled = not landed
                 except (ListMgrError, RemoteError):
                     # Still no connection, as is likely right after losing it: the edit may be
                     # live. Keep the marker; step() asks again and corrects the job.
-                    settled = landed = False
-                    self._inflight_at = self.clock() + INFLIGHT_RETRY
+                    landed = False
                 if not landed:
                     raise
                 res = listmgr.ApplyResult(True, "saved (confirmed after a lost reply)")
             if res.ok:
-                self._mark_pending(new_sha, name, applied)
+                _retry(lambda: self._mark_pending(new_sha, name, applied))
+            settled = True
         finally:
             if settled:
-                store.meta_set(self.conn, lm_edit_inflight=None)
+                _best_effort(
+                    lambda: store.meta_set(self.conn, lm_edit_inflight=None), "the edit marker"
+                )
+            else:
+                self._inflight_at = self.clock() + INFLIGHT_RETRY
         self.snapshot()
         out: dict[str, Any] = {
             "changed": res.ok,
@@ -291,6 +311,15 @@ class ManageWorker:
             store.meta_set(
                 self.conn, lm_dirty=int(self.clock()), lm_dirty_names=json.dumps(sorted(names))
             )
+
+    def _applied(self, sha: str | None) -> None:
+        """An update used the file with hash ``sha``: no edit is pending any more."""
+        _best_effort(
+            lambda: store.meta_set(
+                self.conn, lm_dirty=None, lm_dirty_names=None, lm_applied_sha=sha
+            ),
+            "that the edits are applied",
+        )
 
     def _resolve_inflight(self, text: str) -> None:
         """Settle an edit whose outcome a restart or a lost connection left open
@@ -338,8 +367,13 @@ class ManageWorker:
 
     def _allow(self, _job: store.Job, p: dict[str, Any]) -> tuple[bool, dict[str, Any]]:
         message = self.mgr.set_allowed(str(p.get("domain", "")), bool(p.get("allowed")))
-        store.request_pull(self.conn, "manual", int(self.clock()))  # re-read ALLOW_FILE
+        self._request_pull()  # re-read ALLOW_FILE
         return True, {"message": message}
+
+    def _request_pull(self) -> None:
+        _best_effort(
+            lambda: store.request_pull(self.conn, "manual", int(self.clock())), "a pull request"
+        )
 
     def _update(self, job: store.Job, p: dict[str, Any]) -> tuple[bool, dict[str, Any]]:
         logged = 0
@@ -377,20 +411,20 @@ class ManageWorker:
             raise ListMgrError(f"{exc} - the update may still finish on the Firewalla") from exc
         finally:
             # The script (maybe) rewrote its list files: have the next pull re-index them.
-            store.request_pull(self.conn, "manual", int(self.clock()))
+            self._request_pull()
             self.snapshot()
         if rc not in (0, 2) and "password is required" in err:
             raise ListMgrError(SUDO_HINT)
         if rc == 0 and full:
             # A full run applied every edit; remember which file that was.
-            store.meta_set(self.conn, lm_dirty=None, lm_dirty_names=None, lm_applied_sha=before)
+            self._applied(before)
         elif rc == 0 and only and before is not None and store.meta_get(self.conn, "lm_dirty"):
             # A single-list run installs the whole set, but only re-downloads ``only``. So it
             # applies every pending edit when each edited list is one it just downloaded
             # (e.g. a newly added list); an edit to any other list stays pending.
             recorded = store.meta_get(self.conn, "lm_dirty_names")
             if recorded is not None and not (self._dirty_names() - set(only)):
-                store.meta_set(self.conn, lm_dirty=None, lm_dirty_names=None, lm_applied_sha=before)
+                self._applied(before)
         result = {
             "exit": rc,
             "outcome": last.get("outcome", "failed" if rc else "ok"),

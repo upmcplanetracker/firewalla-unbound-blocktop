@@ -97,13 +97,15 @@ def _same_prefix(a: Path, b: Path, length: int) -> bool:
 def sources(conn: sqlite3.Connection, log_dir: Path) -> tuple[list[Source], list[str]]:
     """``(mirrors to read, oldest first; names left out as copies)``.
 
-    A mirror the database tracks counts only up to its committed length: what lies beyond is
-    an interrupted write that the next pull repeats. After a lost database the same Firewalla
-    file is mirrored a second time, so of two mirrors where one is the start of the other only
-    one is read: the tracked one, else the longer.
+    A mirror of a file still on the Firewalla counts only up to its committed length: what lies
+    beyond is an interrupted write that the next pull repeats. Once that file is gone nothing
+    repeats it, so then all of it counts (the database is older than the mirror).
+
+    After a lost database the same Firewalla file is mirrored a second time, so of two mirrors
+    where one is the start of the other only one is read: the tracked one, else the longer.
     """
     tracked = {
-        Path(fs.mirror_path).name: fs.mirror_size
+        Path(fs.mirror_path).name: None if fs.closed else fs.mirror_size
         for fs in store.file_states(conn, include_closed=True)
     }
     found: list[Source] = []
@@ -112,8 +114,9 @@ def sources(conn: sqlite3.Connection, log_dir: Path) -> tuple[list[Source], list
         if m is None:
             continue
         size = path.stat().st_size
-        if path.name in tracked:
-            size = min(size, tracked[path.name])
+        committed = tracked.get(path.name)
+        if committed is not None:
+            size = min(size, committed)
         if size:
             found.append(Source(path, int(m["seen"]), int(m["inode"]), size, path.name in tracked))
     keep: list[Source] = []

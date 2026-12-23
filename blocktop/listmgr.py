@@ -25,7 +25,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from blocktop import allow, envfile, schedule
-from blocktop.config import Config
+from blocktop.config import DEFAULT_LIST_ENV, Config
 from blocktop.remote import Remote, RemoteError
 
 SCHEMA = 1  # the script's JSON "schema"; a higher number means a newer, unknown shape
@@ -224,6 +224,21 @@ def parse_list_env(raw: bytes | str) -> list[EnvLine]:
     ]
 
 
+def one_per_name(lines: Iterable[EnvLine]) -> list[EnvLine]:
+    """``lines`` with one entry per list name: the active one, else the first commented-out
+    one, which is also the line an edit changes (:func:`blocktop.envfile.entries`)."""
+    lines = list(lines)
+    taken = {ln.name for ln in lines if ln.kind == "list"}
+    out = []
+    for ln in lines:
+        if ln.kind == "disabled":
+            if ln.name in taken:
+                continue
+            taken.add(ln.name)
+        out.append(ln)
+    return out
+
+
 def parse_validate(raw: bytes | str) -> Validation:
     """Parse ``--validate``."""
     d = _load(raw, "validate")
@@ -272,6 +287,9 @@ class ListManager:
         self._clock = clock
         self._script = shlex.quote(cfg.list_script)
         self._env = shlex.quote(cfg.list_env_file)
+        # An update and a schedule must use the file the edits go to. Left out for the script's
+        # own default, so the usual commands (and a sudoers rule for them) stay as they were.
+        self._other_env = "" if cfg.list_env_file == DEFAULT_LIST_ENV else f" --env {self._env}"
 
     # ------------------------------------------------------------ read-only
 
@@ -389,7 +407,9 @@ class ListManager:
                 args = f"--install-cron {shlex.quote(schedule.normalize(cron))}"
             except schedule.ScheduleError as exc:
                 raise ListMgrError(f"schedule: {exc}") from exc
-        rc, out, err = self.remote.run_rc(f"sudo -n {self._script} {args}", timeout=60)
+        rc, out, err = self.remote.run_rc(
+            f"sudo -n {self._script} {args}{self._other_env}", timeout=60
+        )
         if rc != 0:
             if "password is required" in err:
                 raise ListMgrError("sudo -n failed for update_dns.sh (see docs/BLOCKLISTS.md)")
@@ -408,6 +428,11 @@ class ListManager:
         rc, out, err = self.remote.run_rc(cmd, timeout=30)
         if rc != 0:
             raise ListMgrError(f"could not change {self.cfg.allow_file}: {err[-160:]}")
+        if not allowed and b"NO_ENTRY" in out:
+            raise ListMgrError(
+                f"no entry blocktop wrote for this name in {self.cfg.allow_file}: nothing removed "
+                "(an entry added by hand has to be removed by hand)"
+            )
         if not allowed:
             return "removed from ALLOW_FILE; blocking resumes at Unbound's next restart or update"
         if b"NOW_OK" in out:
@@ -432,7 +457,7 @@ class ListManager:
         if names:
             parts += ["--only", shlex.quote(",".join(names))]
         parts.append("--progress")
-        return " ".join(parts)
+        return " ".join(parts) + self._other_env
 
     def run_update(
         self,

@@ -444,7 +444,9 @@ class Reader:
             if "lm_status" in meta:
                 raw = json.loads(meta["lm_status"])
                 at, status = raw.get("at"), listmgr.status_from_dict(raw)
-            lines = [listmgr.EnvLine(**r) for r in json.loads(meta.get("lm_env", "[]"))]
+            lines = listmgr.one_per_name(
+                listmgr.EnvLine(**r) for r in json.loads(meta.get("lm_env", "[]"))
+            )
         except (ValueError, TypeError):
             status, lines = None, []
         return ManageSnapshot(at, status, lines, meta.get("lm_error"))

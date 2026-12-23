@@ -177,3 +177,12 @@ Done: v1 (§12/§14), v1.1 (§15), v1.2 (§16). Current: plan.md §18. Branch: `
 - [x] tests, ruff/mypy, docs
 - [ ] log guard on the Firewalla
 - [x] PR (stacked on #63)
+
+## §42 boundary hardening, round 5 (both repos)
+- [x] audit, reproductions, plan (§42)
+- [x] mirrors kept with a restored database; missing or returning log files; log guard
+- [x] alerts: no redirects; healthcheck, status
+- [x] manage: `--env`, active line wins, locked database; list index flag; `acl_done`
+- [x] script 3.2.8: missing env, output file check, HUP, crontab matching, dnsmasq, allowed parent
+- [x] tests, ruff/mypy, docs
+- [ ] PRs → `main`

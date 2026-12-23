@@ -29,7 +29,7 @@ Each remote file is tracked by inode: `offset`, a head hash (catches a reused in
 4. Lines are parsed. Lines older than retention, or more than a day ahead of the local clock, are dropped and reported in the pull's warnings; garbage is counted and sampled to the log. With `CLIENTS=on` each block gets its device here, before deduplication.
 5. In **one** SQLite transaction: minute-bucket counts are upserted, live events inserted, and the file's offset and mirror length advanced.
 
-A crash at any point replays cleanly. At startup, `reconcile_mirrors` cuts each mirror back to its committed length before the next pull. If the commit fails, the in-memory file position and the deduplicator are rolled back with it, so a retry in the same process counts the chunk again.
+A crash at any point replays cleanly. Mirror bytes beyond the committed length are overwritten when the next pull reads them again. They are not cut off at startup: with a restored, older database they can be the only copy left of blocks already deleted on the Firewalla, and `blocktop reimport` adds them. If the commit fails, the in-memory file position and the deduplicator are rolled back with it, so a retry in the same process counts the chunk again.
 
 ## Lifecycle on the Firewalla
 
@@ -37,7 +37,7 @@ After draining the active log, a rotation is due every `REMOTE_ROTATE_HOURS`, or
 
 mark the rotation pending (`meta.rotate_pending`) → rename to `blocks.log.<epoch>` → `log_reopen` → clear the mark → drain the rest (same inode, so the offset carries over) → compare sha256 of the remote range with the mirror → delete the remote copy.
 
-Any `blocks.log.<epoch>` files left over from a crash are finished off by the next pull. A failed `log_reopen` undoes the rename. If blocktop dies between the rename and `log_reopen`, Unbound is still writing to the renamed file: the next pull finds the mark with `blocks.log` missing and renames the file back (or, if it is gone, runs `log_reopen`) before reading anything, so that file is never treated as finished and deleted. If neither works, the pull fails and nothing is deleted. A checksum mismatch keeps the remote file and shows a warning (with the mirror and expected sizes) in the Health view. Only the bytes already read are hashed, and the delete is skipped if the file has grown since; the new bytes are read on the next pull.
+Any `blocks.log.<epoch>` files left over from a crash are finished off by the next pull. A failed `log_reopen` undoes the rename. If blocktop dies between the rename and `log_reopen`, Unbound is still writing to the renamed file: the next pull finds the mark with `blocks.log` missing and renames the file back (or, if it is gone, runs `log_reopen`) before reading anything, so that file is never treated as finished and deleted. If neither works, the pull fails and nothing is deleted. If `blocks.log` is missing without that mark (deleted, or renamed by the log guard), the pull runs `log_reopen`; until that works no rotated file is treated as finished. A file that was missing from a listing and comes back (same inode, same start) continues at its old offset. A checksum mismatch keeps the remote file and shows a warning (with the mirror and expected sizes) in the Health view. Only the bytes already read are hashed, and the delete is skipped if the file has grown since; the new bytes are read on the next pull.
 
 ## Data model
 
@@ -51,7 +51,7 @@ Any `blocks.log.<epoch>` files left over from a crash are finished off by the ne
 | `domains(domain, first_seen, last_seen, zone)` | First/last block within retention and the zone of the newest; feeds the New view and list attribution |
 | `lists(file, name, source, entries, zones, mtime, size, indexed, removed, is_list, generated)` | Every `.conf` seen in `LIST_DIR`; `is_list=0` for files without block zones, `removed` once the file is gone |
 | `list_zones(zone, file)` | Zone index of all lists, removed ones included until they age out |
-| `zone_owner(zone, file)` | The list Unbound uses per zone (last current file by name); rebuilt when an index changes |
+| `zone_owner(zone, file)` | The list Unbound uses per zone (last current file by name); rebuilt when an index changes (`meta.zone_owner_stale` is set with the change, so a restart in between does not skip it) |
 | `pulls` / `pull_requests` / `meta` | History, the UI→daemon queue, and status |
 | `alerts_sent(key, last_sent_utc)` | Alerts currently active and when each was last sent (dedup, cooldown, resolve) |
 | `acl_events(ts, domain, mac, ip)` | dnsmasq ACL log rows (`CLIENTS=on`), joined to blocks by (domain, ts ± 1); kept 3 h past the start of the last successful pull, 2 days at most |

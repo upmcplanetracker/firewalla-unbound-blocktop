@@ -123,7 +123,7 @@ Off by default. With `LIST_MANAGE=on` the Lists view can edit `blocklists.env` a
 | `LIST_MANAGE` | `off` | Manage lists from the Lists view (needs `update_dns.sh` v3.2.0+ and `sudo -n`) |
 | `LIST_MANAGE_WEB` | `off` | Also allow it in the web UI |
 | `LIST_SCRIPT` | `/home/pi/update_dns.sh` | Path of the script on the Firewalla |
-| `LIST_ENV_FILE` | `/home/pi/.firewalla/config/blocklists.env` | The file it reads |
+| `LIST_ENV_FILE` | `/home/pi/.firewalla/config/blocklists.env` | The file it reads. Another path is passed to updates and schedules as `--env` (schedules need update_dns.sh 3.2.8+ to keep it) |
 | `LIST_UPDATE_TIMEOUT` | `900` | Seconds before blocktop stops waiting for a run (the run itself is not killed, and logs to the end) |
 | `LIST_ENV_BACKUPS` | `10` | Copies of `blocklists.env` kept |
 

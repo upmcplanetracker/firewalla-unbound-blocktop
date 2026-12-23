@@ -663,3 +663,31 @@ Branch `feat/alerts-reimport-log-guard`, stacked on §40.
 - **`blocktop reimport`:** parses the mirrors into temp tables beside the database (a month: 83 MB RSS, under the 256 MB limit) and adds the difference per (minute, name, zone, type, action), summed over clients, in one transaction. Additive instead of a rebuild because devices and clients exist only in the database. A tracked mirror counts up to its committed length; a second mirror of the same file (lost database) is recognised by its bytes. Runs under the pull lock.
 - **Log guard:** a script for the Firewalla, installed by the user, not by blocktop. It uses blocktop's own part names, so they are imported later. Two rotations at once would make blocktop re-read a file, so it only acts on a log blocktop would have rotated long ago (over 48 h old, or over twice `REMOTE_MAX_MB`).
 - **Shutdown race:** the flaky `test_move_delete_and_confirm`. Textual removes the screens before the app's timers stop; a refresh in between raised `ScreenStackError`. Refreshes now stop once the app is closing.
+
+## 42. Boundary hardening, round 5 (both repos, 2026-12-23)
+Branches `fix/boundary-hardening-5` here and in firewalla-huge-blocklists. Each finding was reproduced on the released code first (v2.4.1 / 3.2.7); every fix has a test that fails there.
+
+### blocktop (v2.4.2)
+- **Restored database destroys the mirrors (data loss):** at start, mirrors were cut back to the length in the database. After restoring an older one that deleted the only copy of blocks already gone from the Firewalla, which `reimport` is documented to restore. Fix: no cut (`_append_mirror` overwrites an uncommitted tail anyway); `reimport` reads all of a mirror whose Firewalla file is gone.
+- **Alert "sent" but never delivered:** urllib follows a 301/302 with a GET, so a `NOTIFY_URL` redirected from http to https got a web page and counted as sent; the token went along to the new host. Fix: a redirect fails the alert and names the new server.
+- **Block log deleted or renamed (data loss):** Unbound goes on writing to the file it has open. Pulls stayed "ok" with no blocks until Unbound restarted, and a file renamed by the log guard, not reopened yet, was drained and deleted under Unbound. Fix: `log_reopen` when the active log is missing; until it works no rotated file is final, and the rotation alert is raised. The log guard does the same.
+- **Counted twice:** a file missing from one listing was closed, and read from 0 when it came back. Fix: same inode and same start continue at the old offset.
+- **`LIST_ENV_FILE` ignored by updates:** edits went to that file, the update and the schedule used the script's default one, and the edits were shown as applied. Fix: `--env`.
+- **Commented copy of a list:** with `# name|old url` above `name|new url`, edits changed the comment and reported success, and manage mode ended the TUI (duplicate row key). Fix: the active line wins, one row per name.
+- **Edit saved, nothing pending:** a locked database right after the swap failed the job and dropped the in-flight marker. Fix: retry, and keep the marker until it is recorded. A finished update is no longer marked failed for the same reason.
+- **Restart between list index and owner rebuild:** `zone_owner` stayed old until a list file changed again. Fix: `zone_owner_stale`, set in the same transaction.
+- **Client log rotated twice around a poll of an empty file:** `.1` was skipped without a gap. Fix: `acl_done` remembers the last `.1` read.
+- **Smaller:** "removed" for an allow written in another form; `status` stuck at "pulling" after a lock conflict; a heartbeat in the future counted as healthy; `meta_set` with several keys is one transaction.
+
+### firewalla-huge-blocklists (update_dns.sh 3.2.8)
+- **Missing `blocklists.env` (data loss):** a lost file or a typo in `--env` counted as a first run: the template was written and every other installed list and its cache removed, exit 0. Fix: stop if lists are installed.
+- **`--install-cron` dropped `--env`**, which led to exactly that every night.
+- **`OUTPUT_FILE` naming the user's own file** (allow, logging, DoT) replaced it. Fix: an invalid line, in `--validate` too.
+- **Allowed parent:** allowing `example.com` also unblocked `evil.example.com` although a list names it (`DEDUPE=true` only).
+- **Closed terminal:** HUP goes to the whole process group and killed curl (list failed) or systemctl (good update rolled back). Fix: ignored, which children inherit.
+- **Crontab matching:** another job containing the name was deleted, a renamed script was added again each time and never removed, a commented-out entry was reported as the schedule.
+- **dnsmasq lists:** only the first name of a line was used; `server=/x/#` (allow) and `server=/x/10.0.0.1` (forward) were blocked.
+- **Cache URL marker** is renamed into place.
+
+### Checked, no change
+- Disk full while the lists are built: awk reports it and the run stops. CI and Dependabot exist in both repos.

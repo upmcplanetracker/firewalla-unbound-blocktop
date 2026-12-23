@@ -148,6 +148,8 @@ With `LIST_MANAGE=on` also:
 | `lists_env` | `blocklists.env` has lines the script skips |
 | `lists_status` | The script has not answered for `NOTIFY_STALE_HOURS` |
 
+`NOTIFY_URL` must be the final address: a redirect (http to https) is not followed and the log says where it points.
+
 One failed download is not an alert: the list keeps its previous version, and `lists_stale` follows if it goes on.
 
 ## Re-importing from the raw logs
@@ -159,7 +161,7 @@ podman exec blocktop blocktop reimport --dry-run   # only says how many
 podman exec blocktop blocktop reimport
 ```
 
-It only ever adds, and running it again adds nothing. With a new database, let one pull finish first. A month of logs (265 MB) took about 30 seconds in a test; pulls wait meanwhile. Re-imported blocks have no device (**unknown client**), and the live view is not refilled. Leave `DEDUP_SECONDS` as it was when the blocks were stored.
+It only ever adds, and running it again adds nothing. With a new or restored database, let one pull finish first. A month of logs (265 MB) took about 30 seconds in a test; pulls wait meanwhile. Re-imported blocks have no device (**unknown client**), and the live view is not refilled. Leave `DEDUP_SECONDS` as it was when the blocks were stored.
 
 ## Log handling on the Firewalla
 

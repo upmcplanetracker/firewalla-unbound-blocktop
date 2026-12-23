@@ -80,9 +80,9 @@ flock -n 9 || exit 0
 max=$((MAX_MB * 1048576))
 
 if [[ ! -e "$ACTIVE" ]]; then
-    # Stopped between the rename and the reopen (this script or blocktop): Unbound still
-    # writes to the renamed file.
-    [[ -z "$(parts)" ]] || reopen || say "$NAME is missing and log_reopen failed"
+    # Stopped between the rename and the reopen (this script or blocktop), or the log was
+    # deleted: Unbound still writes to the file it has open.
+    reopen || say "$NAME is missing and log_reopen failed"
 else
     size=$(size_of "$ACTIVE")
     first=$(head -c 13 -- "$ACTIVE" 2>/dev/null | sed -nE 's/^\[([0-9]{9,11})\].*/\1/p')
