@@ -86,6 +86,9 @@ def apply_command(cfg: Config, domain: str) -> str | None:
 def remove_command(cfg: Config, domain: str) -> str | None:
     """One command that removes the exact entry :func:`apply_command` wrote (file only).
 
+    Prints ``REMOVED``, or ``NO_ENTRY`` if there is no such line (an entry written by hand in
+    another form, which is left alone).
+
     Unbound keeps the live allowance until it restarts or the lists are updated; removing a
     zone from the running server could unblock a listed name, so that is not attempted.
 
@@ -99,11 +102,13 @@ def remove_command(cfg: Config, domain: str) -> str | None:
         return None
     f, line, _ctl = _allow_parts(cfg, name)
     return (
-        f'{f}; {line}; [ -f "$F" ] || exit 0; '
+        f'{f}; {line}; [ -f "$F" ] || {{ echo NO_ENTRY; exit 0; }}; '
+        'grep -qxF -- "$L" "$F"; rc=$?; [ "$rc" = 1 ] && { echo NO_ENTRY; exit 0; }; '
+        '[ "$rc" = 0 ] || exit 1; '
         'T="$(dirname -- "$F")/.$(basename -- "$F").tmp.$$"; '
         'cp -p -- "$F" "$T" || { rm -f -- "$T"; exit 1; }; '
         'grep -vxF -- "$L" "$F" > "$T"; rc=$?; '
-        'if [ "$rc" -le 1 ] && sync -- "$T" && mv -f -- "$T" "$F"; then exit 0; fi; '
+        'if [ "$rc" -le 1 ] && sync -- "$T" && mv -f -- "$T" "$F"; then echo REMOVED; exit 0; fi; '
         'rm -f -- "$T"; exit 1'
     )
 

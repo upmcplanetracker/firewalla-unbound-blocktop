@@ -19,6 +19,9 @@ import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from email.message import Message
+from typing import IO
+from urllib.parse import urlsplit
 
 from blocktop import listmgr, store
 from blocktop.config import Config
@@ -183,6 +186,32 @@ def _deliver(send: Sender, alert: Alert, *, resolved: bool) -> bool:
     return True
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Fails on a redirect instead of following it.
+
+    urllib follows a 301/302 (a proxy sending http to https) with a GET and no body: the
+    server's web page answers 200 and the alert counted as sent without ever arriving. It also
+    passes ``Authorization`` on to whatever host the redirect names.
+    """
+
+    def redirect_request(  # noqa: PLR0917 - urllib's signature
+        self,
+        req: urllib.request.Request,
+        fp: IO[bytes],
+        code: int,
+        msg: str,
+        headers: Message,
+        newurl: str,
+    ) -> None:
+        """Raise ``HTTPError`` naming the new server (not the path: it may hold the topic)."""
+        to = urlsplit(newurl)
+        why = f"redirected to {to.scheme}://{to.netloc}: put the final address in NOTIFY_URL"
+        raise urllib.error.HTTPError(req.full_url, code, why, headers, fp)
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
 def http_sender(cfg: Config) -> Sender:
     """Sender for ``NOTIFY_KIND`` (``ntfy`` text POST or ``webhook`` JSON POST)."""
 
@@ -210,7 +239,7 @@ def http_sender(cfg: Config) -> Sender:
             ).encode("utf-8")
             headers["Content-Type"] = "application/json"
         req = urllib.request.Request(cfg.notify_url, data=body, headers=headers, method="POST")  # noqa: S310 - http(s) only, validated by config
-        with urllib.request.urlopen(req, timeout=SEND_TIMEOUT) as resp:  # noqa: S310
+        with _OPENER.open(req, timeout=SEND_TIMEOUT) as resp:
             if resp.status >= 300:
                 raise urllib.error.URLError(f"HTTP {resp.status}")
 

@@ -109,11 +109,21 @@ def check_fields(name: str, url: str, output: str) -> str | None:
     return None
 
 
+def _pick(found: list[Entry], name: str) -> Entry:
+    """The entry ``name`` refers to: the enabled one, else the first.
+
+    A commented-out copy of a list (its old URL, kept above the active line) has the same
+    name. Taken by position, an edit changed the comment, said "saved", and left the list as
+    it was.
+    """
+    same = [e for e in found if e.name == name]
+    if not same:
+        raise EnvEditError(f"unknown list: {name}")
+    return next((e for e in same if e.enabled), same[0])
+
+
 def _find(text: str, name: str) -> Entry:
-    for e in entries(text):
-        if e.name == name:
-            return e
-    raise EnvEditError(f"unknown list: {name}")
+    return _pick(entries(text), name)
 
 
 def _format(name: str, url: str, output: str, *, enabled: bool) -> str:
@@ -201,9 +211,7 @@ def move(text: str, name: str, step: int) -> str:
     matters. Each list travels with its own description comments.
     """
     es = entries(text)
-    pos = next((i for i, e in enumerate(es) if e.name == name), None)
-    if pos is None:
-        raise EnvEditError(f"unknown list: {name}")
+    pos = es.index(_pick(es, name))
     other = pos + step
     if not 0 <= other < len(es):
         return text

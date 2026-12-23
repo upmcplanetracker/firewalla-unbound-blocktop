@@ -96,7 +96,9 @@ def _healthcheck() -> int:
     except FileNotFoundError:
         print("unhealthy: no heartbeat", file=sys.stderr)
         return 1
-    if age > HEALTH_MAX_AGE:
+    # In the future: written before the clock was set back. A running daemon rewrites it
+    # within seconds; a stuck one stayed "healthy" until that time came round again.
+    if abs(age) > HEALTH_MAX_AGE:
         print(f"unhealthy: heartbeat {age:.0f}s old", file=sys.stderr)
         return 1
     return 0

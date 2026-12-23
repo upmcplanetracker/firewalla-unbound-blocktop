@@ -317,8 +317,18 @@ class FakeLists:
     env_file: Path
     args_log: Path
 
-    def calls(self) -> list[str]:
+    def raw_calls(self) -> list[str]:
+        """Every call's arguments as passed."""
         return self.args_log.read_text().splitlines() if self.args_log.exists() else []
+
+    def calls(self) -> list[str]:
+        """Like :meth:`raw_calls`, without the trailing ``--env`` an update or a schedule gets
+        because the test env file is not the script's default one."""
+        env = f" --env {self.env_file}"
+        return [
+            c if c.startswith(("--status", "--list-env", "--validate")) else c.removesuffix(env)
+            for c in self.raw_calls()
+        ]
 
 
 @pytest.fixture

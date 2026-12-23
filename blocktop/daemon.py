@@ -112,6 +112,7 @@ class Daemon:
         """Attempt a pull; scheduled pulls retry with backoff + jitter."""
         retries = self.cfg.pull_max_retries if kind == "scheduled" else 0
         err = "unknown"
+        before = store.meta_get(self.conn, "status")
         for attempt in range(retries + 1):
             now = int(self.clock())
             store.meta_set(
@@ -137,6 +138,8 @@ class Daemon:
                     parse_errors=0,
                     rotated=0,
                 )
+                # Not "pulling": nothing is, and that would show until the next pull.
+                store.meta_set(self.conn, status=before)
                 return False
             except DiskLowError as exc:
                 err, retryable = f"disk-low: {exc}", False

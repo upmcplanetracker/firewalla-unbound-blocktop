@@ -336,7 +336,11 @@ def meta_all(conn: sqlite3.Connection) -> dict[str, str]:
 
 
 def meta_set(conn: sqlite3.Connection, **values: object) -> None:
-    """Upsert meta values (``None`` deletes the key)."""
+    """Upsert meta values (``None`` deletes the key), all of them or none."""
+    if len(values) > 1 and not conn.in_transaction:
+        with transaction(conn):
+            meta_set(conn, **values)
+        return
     for key, value in values.items():
         if value is None:
             conn.execute("DELETE FROM meta WHERE k=?", (key,))
@@ -1011,7 +1015,7 @@ def rebuild_zone_owner(conn: sqlite3.Connection) -> None:
 
     Owner = the current file that sorts last (Unbound loads ``*.conf`` in name order and the
     last definition wins; checked on 1.26.1 and 1.19.2); removed lists only own zones no
-    current list has.
+    current list has. Clears ``zone_owner_stale``, which is set with every index change.
     """
     conn.execute("DELETE FROM zone_owner")
     conn.execute(
@@ -1024,7 +1028,7 @@ def rebuild_zone_owner(conn: sqlite3.Connection) -> None:
         "SELECT COUNT(*) FROM (SELECT lz.zone FROM list_zones lz JOIN lists l"
         " ON l.file = lz.file WHERE l.removed IS NULL GROUP BY lz.zone HAVING COUNT(*) > 1)"
     ).fetchone()[0]
-    meta_set(conn, list_dup_zones=int(dups))
+    meta_set(conn, list_dup_zones=int(dups), zone_owner_stale=None)
 
 
 @dataclass(frozen=True, slots=True)
