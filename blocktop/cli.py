@@ -105,7 +105,7 @@ def _healthcheck() -> int:
 
 
 def _supervise() -> int:
-    """Run the daemon (and web UI) as children; restart on crash; forward SIGTERM."""
+    """Run the daemon (and web UI) as children; restart on crash; stop them on SIGTERM."""
     cfg = _load(require_ssh=True)
     _logging(cfg.log_level, cfg.tz)
     log = logging.getLogger("blocktop.supervise")
@@ -148,6 +148,7 @@ def _supervise() -> int:
             proc.wait(timeout=15)
         except subprocess.TimeoutExpired:
             proc.kill()
+            proc.wait()
     return 0
 
 

@@ -697,3 +697,9 @@ Branches `fix/boundary-hardening-5` here and in firewalla-huge-blocklists. Each 
 - **`NOTIFY_URL` in the startup summary:** the path is the credential. Fix: only the server is shown.
 - **Actions** in the job that publishes the image were pinned by tag. Fix: by commit.
 - **Not covered:** DNS rebinding (the page then has the UI's own `Host`). Needs a list of allowed names; Unbound's `private-address` setting can stop it at the resolver.
+
+## 44. Zombie processes (Dec 25 2026, branch `fix/zombie-processes`, v2.4.4)
+- **Reported:** 1,173 zombies under `blocktop supervise` on pihole1.
+- **Which kind:** not blocktop's own children, all of which are waited for, also after a timeout, a kill or an exception. They are left by ssh: `ControlPersist` keeps a background process, which PID 1 of the container inherits. blocktop was PID 1 and only waits for what it started. Reproduced with a real sshd and the supervisor as PID 1 of a PID namespace: two `[ssh] <defunct>` per connection.
+- **Fix:** `tini` as PID 1, in the image rather than as `RunInit=true`, so no Quadlet has to change. No `SIGCHLD`/`waitpid(-1)` in Python: either can take the exit status `subprocess` is waiting for.
+- **Tests:** `tests/zombie_cycles.py` runs 96 commands (working, failing, timing out, interrupted) and counts what is left: under the image's init in `pytest`, with a control that has none, and in the finished image. Pull requests now build the image to run it; before, a Dockerfile change ran for the first time in a release.

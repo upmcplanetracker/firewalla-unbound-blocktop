@@ -1,0 +1,9 @@
+#!/bin/sh
+# Acts like ssh with ControlPersist, for zombie_cycles.py: leaves a process that outlives it.
+# When that ends, only whoever inherited it (PID 1 in a container) can clean it up.
+setsid sleep 0.2 </dev/null >/dev/null 2>&1 &
+case "$*" in
+  *hang*) exec sleep 30 ;;
+  *fail*) exit 255 ;;
+esac
+echo ok
