@@ -46,13 +46,27 @@ jobs:
       - name: Install (hash-pinned)
         run: |
           python -m pip install --require-hashes --no-deps --only-binary=:all: -r requirements-dev.txt
-      - run: shellcheck firewalla/*.sh
+      - run: shellcheck firewalla/*.sh tests/*.sh tests/fake_ssh/ssh
       - run: ruff check .
       - run: ruff format --check .
       - run: mypy
+      - run: sudo apt-get install -y -q tini  # for tests/test_zombies.py
       - run: pytest -q
 
-  # The only place an image is ever built: a pushed v* tag.
+  # Builds the image to test it, and publishes nothing. Without this, a change to the Dockerfile
+  # (Dependabot's too) would run for the first time in a release.
+  image-test:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: docker build -t blocktop:pr .
+      - run: tests/image_test.sh blocktop:pr
+
+  # The only place an image is ever published: a pushed v* tag.
   image:
     needs: test
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
@@ -98,17 +112,8 @@ jobs:
           tags: blocktop:scan
           cache-from: type=gha
           cache-to: type=gha,mode=max
-      - name: Smoke test (1000:1000, read-only rootfs, no caps)
-        run: |
-          set +e
-          docker run --rm --user 1000:1000 --read-only --tmpfs /tmp --cap-drop ALL \
-            --security-opt no-new-privileges blocktop:scan check-config
-          rc=$?
-          set -e
-          test "$rc" -eq 2   # fails fast on missing FW_HOST/key, exit 2
-          docker run --rm --user 1000:1000 --read-only --tmpfs /tmp --cap-drop ALL \
-            --security-opt no-new-privileges --entrypoint sh blocktop:scan \
-            -c 'id -u && id -g && touch /data/db/w /data/logs/w && ssh -V && getent passwd 1000'
+      - name: Test the image (1000:1000, read-only rootfs, no caps, no zombies)
+        run: tests/image_test.sh blocktop:scan
       - name: Trivy scan (release gate, fixable HIGH and CRITICAL)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:

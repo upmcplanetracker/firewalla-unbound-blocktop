@@ -26,14 +26,15 @@ LABEL org.opencontainers.image.title="blocktop" \
       org.opencontainers.image.source="https://github.com/upmcplanetracker/firewalla-unbound-blocktop" \
       org.opencontainers.image.licenses="MIT"
 
-# openssh-client only; /data pre-owned by 1000:1000 so no root step at runtime.
+# openssh-client, and tini as PID 1 (see ENTRYPOINT); /data pre-owned by 1000:1000 so no root
+# step at runtime.
 # ssh refuses to run without a passwd entry for the current UID, so create one.
 # APT_REFRESH: CI passes a per-run value so a cached layer can't ship stale Debian packages.
 ARG APT_REFRESH=none
 RUN echo "apt refresh: ${APT_REFRESH}" \
  && apt-get update \
  && apt-get upgrade -y --no-install-recommends \
- && apt-get install -y --no-install-recommends openssh-client \
+ && apt-get install -y --no-install-recommends openssh-client tini \
  && rm -rf /var/lib/apt/lists/* \
  && python -m pip uninstall -y -q pip \
  && groupadd --gid 1000 blocktop \
@@ -66,5 +67,8 @@ WORKDIR /data
 VOLUME ["/data/logs", "/data/db"]
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
   CMD ["blocktop", "healthcheck"]
-ENTRYPOINT ["blocktop"]
+# ssh leaves a process for reusing its connection, which PID 1 inherits. tini cleans it up when it
+# ends; blocktop as PID 1 left a zombie per connection. -s: also when the container already has an
+# init (RunInit=true, --init).
+ENTRYPOINT ["/usr/bin/tini", "-s", "--", "blocktop"]
 CMD ["supervise"]

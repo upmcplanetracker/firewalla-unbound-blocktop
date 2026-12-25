@@ -193,3 +193,10 @@ Done: v1 (§12/§14), v1.1 (§15), v1.2 (§16). Current: plan.md §18. Branch: `
 - [x] actions pinned by commit; made-up MAC in the examples
 - [x] docs, CHANGELOG.md, version
 - [ ] PR → `main`
+
+## §44 zombie processes
+- [x] find out which kind, reproduction with a real sshd
+- [x] `tini` as PID 1; `wait()` after the kill at shutdown
+- [x] regression test, control, image test in CI and before a release
+- [x] docs, CHANGELOG.md, version
+- [ ] PR → `main`
