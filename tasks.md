@@ -186,3 +186,10 @@ Done: v1 (§12/§14), v1.1 (§15), v1.2 (§16). Current: plan.md §18. Branch: `
 - [x] script 3.2.8: missing env, output file check, HUP, crontab matching, dnsmasq, allowed parent
 - [x] tests, ruff/mypy, docs
 - [ ] PRs → `main`
+
+## §43 security review
+- [x] websocket origin check, reproduction, tests
+- [x] `NOTIFY_URL` path masked
+- [x] actions pinned by commit; made-up MAC in the examples
+- [x] docs, CHANGELOG.md, version
+- [ ] PR → `main`

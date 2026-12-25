@@ -299,7 +299,7 @@ Branch `fix/no-lookup-on-tlds`. TLD rows reused the `d:` row key, so `o` sent a 
 Branch `feat/client-attribution`. Unbound only sees `127.0.0.1`. Firewalla's patched dnsmasq already writes `/alog/dnsmasq-acl.log` with the real client for every query it forwards. Nothing changes on the Firewalla: blocktop only reads that file.
 
 **Verified on the box (2026-12-16):**
-- Line: `Dec 16 14:10:44 localhost dnsmasq[2897729]: [ACL][Allowed]ts=1797448244 mac=88:ae:dd:70:73:e0 sh=192.168.1.220 sh6= dn=0-0-2day.vercel.app pid=0`. `sh` = IPv4, `sh6` = IPv6, one of them can be empty.
+- Line: `Dec 16 14:10:44 localhost dnsmasq[2897729]: [ACL][Allowed]ts=1797448244 mac=02:00:5e:00:53:01 sh=192.0.2.20 sh6= dn=0-0-2day.vercel.app pid=0`. `sh` = IPv4, `sh6` = IPv6, one of them can be empty.
 - The ACL `ts=` equals the Unbound block line epoch for the same query (same second).
 - A repeat query answered from dnsmasq's cache appears in **neither** log. So clients are added to blocks blocktop already counts, never extra blocks.
 - `syslog:adm 0644` (readable as `pi`). Firewalla's logrotate rotates it about every 10 min, `.1` plain, `.2`–`.5` gzip: about 50 min of history.
@@ -691,3 +691,9 @@ Branches `fix/boundary-hardening-5` here and in firewalla-huge-blocklists. Each 
 
 ### Checked, no change
 - Disk full while the lists are built: awk reports it and the run stops. CI and Dependabot exist in both repos.
+
+## 43. Security review (Dec 24 2026, branch `fix/websocket-origin`, v2.4.3)
+- **Cross-site websocket:** textual-serve accepts `/ws` from any page. Reproduced with `Origin: http://evil.example`: full screen received, input accepted. Fix: `blocktop/origin.py`, the page must be at the request's `Host` or `WEB_PUBLIC_URL`; no `Origin` (not a browser) is still accepted.
+- **`NOTIFY_URL` in the startup summary:** the path is the credential. Fix: only the server is shown.
+- **Actions** in the job that publishes the image were pinned by tag. Fix: by commit.
+- **Not covered:** DNS rebinding (the page then has the UI's own `Host`). Needs a list of allowed names; Unbound's `private-address` setting can stop it at the resolver.

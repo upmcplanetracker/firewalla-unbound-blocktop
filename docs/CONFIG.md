@@ -130,7 +130,7 @@ Off until `NOTIFY_URL` is set. Checked once a minute from the daemon's own statu
 
 | Variable | Default | Notes |
 |---|---|---|
-| `NOTIFY_URL` | _(empty)_ | ntfy topic URL (`https://ntfy.sh/my-topic`, or your own server) or a webhook URL. `http(s)://` only |
+| `NOTIFY_URL` | _(empty)_ | ntfy topic URL (`https://ntfy.sh/my-topic`, or your own server) or a webhook URL. `http(s)://` only. The startup summary shows only the server, as the path works like a password |
 | `NOTIFY_KIND` | `ntfy` | `ntfy` (text POST with `Title`/`Priority`/`Tags`) or `webhook` (JSON `{key, title, message, state, source}`) |
 | `NOTIFY_TOKEN` | _(empty)_ | Sent as `Authorization: Bearer …`. Masked in the startup summary; prefer `NOTIFY_TOKEN_FILE` |
 | `NOTIFY_STALE_HOURS` | `3` | Alert when no pull has succeeded for this long (counted from daemon start if it never succeeded) |
@@ -250,6 +250,8 @@ Off by default. The UI has **no login**: anyone who can reach the port sees your
 4. Firewall (if enabled): `sudo ufw allow from 192.168.1.0/24 to any port 8080 proto tcp`.
 
 Loopback only: publish `127.0.0.1:8080:8080` and `[::1]:8080:8080` instead (the default examples). Behind a reverse proxy with authentication, also set `WEB_PUBLIC_URL=https://blocktop.example`.
+
+Only the UI's own page may connect to it, so another website open in your browser cannot. If the page stays blank and the log says `refused a connection from the page …`, open the UI at the address the log names, or set `WEB_PUBLIC_URL` to the one you use.
 
 ## JSON API
 

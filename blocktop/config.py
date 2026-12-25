@@ -27,6 +27,7 @@ DEFAULT_ALLOW_FILE = "/home/pi/.firewalla/config/unbound_local/00-blocktop-allow
 DEFAULT_LIST_SCRIPT = "/home/pi/update_dns.sh"
 DEFAULT_LIST_ENV = "/home/pi/.firewalla/config/blocklists.env"
 _SECRET_NAME = re.compile(r"PASS|SECRET|TOKEN", re.IGNORECASE)
+_SECRET_PATH = frozenset({"NOTIFY_URL"})  # the path is the ntfy topic or the webhook's key
 _SAFE_URL = re.compile(r"(https?://[A-Za-z0-9.\-\[\]:]+(/[A-Za-z0-9._~/-]*)?)?")
 _SAFE_REMOTE_PATH = re.compile(r"^/[A-Za-z0-9._/-]+$")
 _SAFE_NAME = re.compile(r"^[A-Za-z0-9._-]+$")
@@ -192,6 +193,8 @@ class _Env:
             self.seen[name] = ("(read from file)", "file")
         else:
             shown = "***" if _SECRET_NAME.search(name) else str(value)
+            if name in _SECRET_PATH and shown:
+                shown = re.sub(r"^(https?://[^/]*)?.*", lambda m: f"{m[1] or ''}/***", shown)
             self.seen[name] = (shown, "set" if was_set else "default")
 
     def raw(self, name: str) -> str | None:
