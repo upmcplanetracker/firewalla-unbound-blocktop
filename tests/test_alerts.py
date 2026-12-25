@@ -127,6 +127,13 @@ def test_token_masked_in_summary(make_env) -> None:  # type: ignore[no-untyped-d
     assert ("NOTIFY_TOKEN", "***", "set") in cfg.settings
 
 
+def test_notify_url_path_is_not_logged(make_env) -> None:
+    """Anyone who knows an ntfy topic or a webhook's path can read or post there."""
+    cfg = make_env(NOTIFY_URL="https://ntfy.example:8443/secret-topic").cfg
+    assert ("NOTIFY_URL", "https://ntfy.example:8443/***", "set") in cfg.settings
+    assert cfg.notify_url.endswith("/secret-topic")
+
+
 # ------------------------------------------------------------------ blocklists
 
 

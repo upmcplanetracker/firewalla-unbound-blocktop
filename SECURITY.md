@@ -17,8 +17,8 @@ DNS block logs are browsing history: they show which apps and sites your househo
 | Blocklist files | Read-only: `find` + `dd` in `LIST_DIR`. File names from `find` are used only if they match a strict pattern, and are quoted |
 | List management | Off by default (`LIST_MANAGE`). When on, blocktop edits `blocklists.env` and runs `sudo -n update_dns.sh`, which runs as root: treat the blocktop SSH key as root-equivalent for that script, and restrict `sudo` to it if you can. The file is replaced only after the script's own `--validate` passes and only if it did not change meanwhile; the previous copy is kept. User text (names, URLs) goes to the Firewalla as file bytes on stdin; command lines hold only the configured paths, names matching `[A-Za-z0-9_.-]+`, integers and fixed flags. URLs are shown, logged and audited without their query string. The web UI has no login, so management there needs `LIST_MANAGE_WEB=on` (and a proxy that authenticates); the daemon refuses web-queued jobs without it |
 | Per-device history | `CLIENTS` is off by default. When on, blocktop records which device (MAC, IP, optional name) was blocked from which domain, for `DAYS_KEEP_DATA`; raw ACL rows are kept only until matched (3 h past the last successful pull, 2 days at most). `blocktop forget-clients` deletes it all at once. The ACL log is only read (`stat`, `dd`), never changed. Device names, and the device behind an address dnsmasq logged without a MAC, come from Firewalla's Redis with `redis-cli` `HMGET`/`HGET`/`GET` only (`CLIENT_NAMES_FIREWALLA=off` skips it); MACs are checked before they go into the command, and names are cleaned (control characters removed, 64 characters max) and shown as plain text, never markup |
-| Alerts | Off by default. Only status text is sent (no domains). `NOTIFY_TOKEN` is masked in logs; use `NOTIFY_TOKEN_FILE` |
-| The UI | Reads the database only. `/api/summary` has the same exposure as the web UI (top domains included), so the same rule applies. The web UI is off by default (`WEB_BIND` defaults to loopback), and it has no built-in login. If you publish it to your LAN, only trusted networks should reach it; otherwise put an authenticating reverse proxy in front |
+| Alerts | Off by default. Only status text is sent (no domains). `NOTIFY_TOKEN` and the path of `NOTIFY_URL` are masked in logs; use `NOTIFY_TOKEN_FILE` |
+| The UI | Reads the database only. `/api/summary` has the same exposure as the web UI (top domains included), so the same rule applies. The web UI is off by default (`WEB_BIND` defaults to loopback), and it has no built-in login. If you publish it to your LAN, only trusted networks should reach it; otherwise put an authenticating reverse proxy in front. The websocket is accepted only from the UI's own page (or `WEB_PUBLIC_URL`), so other websites cannot use it through your browser |
 
 ## Recommended authorized_keys entry on the Firewalla
 
@@ -35,7 +35,7 @@ A forced `command=` would need a wrapper script on the Firewalla, which goes aga
 - `cap_drop: [ALL]`, `no-new-privileges`, pids and memory limits
 - Rootless Podman: `UserNS=keep-id:uid=1000,gid=1000`
 - Python dependencies are hash-pinned (`requirements.txt`, `--require-hashes`, wheels only)
-- CI: ruff, mypy (strict), pytest on every PR; the image is built only when a `v*` tag is pushed: smoke test, Trivy (fails on fixable HIGH/CRITICAL), then multi-arch images with provenance and SBOM; CodeQL weekly; Dependabot
+- CI: ruff, mypy (strict), pytest on every PR; the image is built only when a `v*` tag is pushed: smoke test, Trivy (fails on fixable HIGH/CRITICAL), then multi-arch images with provenance and SBOM; actions pinned by commit; CodeQL weekly; Dependabot
 
 ## Secrets
 

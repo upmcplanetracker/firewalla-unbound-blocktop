@@ -47,5 +47,6 @@ Optional browser UI (no login, so LAN or proxy only): set `WEB_ENABLED=true` and
 - [Firewalla side](docs/FIREWALLA.md)
 - [Architecture](docs/ARCHITECTURE.md)
 - [Security](SECURITY.md)
+- [Changelog](CHANGELOG.md): breaking changes
 
 MIT licensed.

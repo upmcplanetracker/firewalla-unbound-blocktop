@@ -4,7 +4,7 @@ Unbound only ever sees dnsmasq (``127.0.0.1``). Firewalla's patched dnsmasq logs
 it forwards, with the real client (verified on a Gold Plus, 2026-12-16)::
 
     Dec 16 14:10:44 localhost dnsmasq[2897729]: [ACL][Allowed]ts=1797448244
-        mac=88:ae:dd:70:73:e0 sh=192.168.1.220 sh6= dn=0-0-2day.vercel.app pid=0
+        mac=02:00:5e:00:53:01 sh=192.0.2.20 sh6= dn=0-0-2day.vercel.app pid=0
 
 ``ts`` is the same epoch second as the Unbound block line for that query, so a block is
 joined to its client by (domain, ts ± 1). rsyslog may fold repeats into
