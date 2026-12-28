@@ -696,10 +696,35 @@ Branches `fix/boundary-hardening-5` here and in firewalla-huge-blocklists. Each 
 - **Cross-site websocket:** textual-serve accepts `/ws` from any page. Reproduced with `Origin: http://evil.example`: full screen received, input accepted. Fix: `blocktop/origin.py`, the page must be at the request's `Host` or `WEB_PUBLIC_URL`; no `Origin` (not a browser) is still accepted.
 - **`NOTIFY_URL` in the startup summary:** the path is the credential. Fix: only the server is shown.
 - **Actions** in the job that publishes the image were pinned by tag. Fix: by commit.
-- **Not covered:** DNS rebinding (the page then has the UI's own `Host`). Needs a list of allowed names; Unbound's `private-address` setting can stop it at the resolver.
+- **Not covered here:** DNS rebinding (the page then has the UI's own `Host`). Fixed in §45.
 
 ## 44. Zombie processes (Dec 25 2026, branch `fix/zombie-processes`, v2.4.4)
 - **Reported:** 1,173 zombies under `blocktop supervise` on pihole1.
 - **Which kind:** not blocktop's own children, all of which are waited for, also after a timeout, a kill or an exception. They are left by ssh: `ControlPersist` keeps a background process, which PID 1 of the container inherits. blocktop was PID 1 and only waits for what it started. Reproduced with a real sshd and the supervisor as PID 1 of a PID namespace: two `[ssh] <defunct>` per connection.
 - **Fix:** `tini` as PID 1, in the image rather than as `RunInit=true`, so no Quadlet has to change. No `SIGCHLD`/`waitpid(-1)` in Python: either can take the exit status `subprocess` is waiting for.
 - **Tests:** `tests/zombie_cycles.py` runs 96 commands (working, failing, timing out, interrupted) and counts what is left: under the image's init in `pytest`, with a control that has none, and in the finished image. Pull requests now build the image to run it; before, a Dockerfile change ran for the first time in a release.
+
+## 45. DNS rebinding (Dec 28 2026, PR #70, v2.5.0)
+- **Failure:** a website that points its own name at blocktop's LAN address passes the origin check of §43, because page and `Host` agree. It could read the history and, with `LIST_MANAGE_WEB=on`, change blocklists.
+- **Fix:** every request on the web port must use an IP address, a private name, or a name from `WEB_ALLOWED_HOSTS` / `WEB_PUBLIC_URL`. Anything else gets 403, the JSON API and the metrics included.
+
+## 46. Page limit (Dec 28 2026, branch `feat/session-limit`, v2.6.0)
+- **Failure:** textual-serve starts one process per page without a limit. Past the container's 256 MB the kernel kills a process, and that can be the daemon.
+- **Measured** with a 127 MB database: 36 MB for the web server and 50 MB per page, next to the daemon and supervisor. Three fit, so `WEB_MAX_SESSIONS` = 3.
+- **Where:** `/ws` is the real limit. textual-serve covers the screen with "Session ended" when the websocket closes, so a refusal sent there would not be seen; `/` therefore answers 503 with a page that reloads itself.
+- **Reloads** take the new page before the old process has ended, so both wait up to 3 s for a place. A page that vanished is dropped by textual-serve's heartbeat (15 s).
+- `blocktop/sessions.py` is the same file as in nts-top.
+
+### firewalla-huge-blocklists (branch `feat/uninstall-and-alerts`, script 3.3.0)
+
+**`--uninstall`.** Removing everything took a page of manual steps, and a forgotten cron job brought the lists back at night.
+- Order: lock, recover an interrupted run, **schedule first**, then the lists through the normal test / install / restart / verify / rollback path, then the script's own state. A stopped uninstall can then never be undone by the nightly run.
+- Deletes only files it knows. Folders only when empty. `blocklists.env`, the alert settings, the log, the script and the user's own Unbound files stay, and are listed at the end.
+- Asks first. Without a terminal it needs `--yes`. `--dry-run` shows what would go.
+
+**Alerts from cron.** Without blocktop's `LIST_MANAGE=on` nobody learns that the nightly run fails.
+- Settings in a file of their own, read line by line and never executed: `blocklists.env` treats other lines as errors, and cron keeps no environment.
+- Only scheduled runs (`--quiet`) send. Someone who runs it by hand sees the result.
+- Same keys, JSON and "resolved" messages as blocktop. Sent at the very end, after any undo, so the message says how the box was left.
+- URL and token go to curl through stdin, not the command line, which every user on the box can read.
+- A problem with the alerts never changes the result of the update.

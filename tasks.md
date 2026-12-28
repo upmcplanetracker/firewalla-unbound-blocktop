@@ -200,3 +200,14 @@ Done: v1 (§12/§14), v1.1 (§15), v1.2 (§16). Current: plan.md §18. Branch: `
 - [x] regression test, control, image test in CI and before a release
 - [x] docs, CHANGELOG.md, version
 - [ ] PR → `main`
+
+## §45 DNS rebinding
+- [x] host check, `WEB_ALLOWED_HOSTS`, tests, docs, version
+- [x] PR → `main`
+
+## §46 page limit; `--uninstall` and alerts in the script
+- [x] measure memory per page
+- [x] sessions: limit, self-refreshing notice, tests, run with a real web server
+- [x] docs, CHANGELOG.md, version
+- [x] script 3.3.0: `--uninstall`, alerts from cron, tests, docs
+- [ ] PRs → `main`
