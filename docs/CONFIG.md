@@ -150,6 +150,8 @@ With `LIST_MANAGE=on` also:
 
 `NOTIFY_URL` must be the final address: a redirect (http to https) is not followed and the log says where it points.
 
+`update_dns.sh` 3.3.0 and newer can send the first three itself, straight from the Firewalla after its nightly run. If you turn that on, set `NOTIFY_LISTS=off` here so you don't get them twice.
+
 One failed download is not an alert: the list keeps its previous version, and `lists_stale` follows if it goes on.
 
 ## Re-importing from the raw logs
@@ -212,6 +214,7 @@ It only ever adds, and running it again adds nothing. With a new or restored dat
 | `API_ENABLED` | `true` | With `WEB_ENABLED=true`, also serve `GET /api/summary` on the web port (same exposure, no login). See [JSON API](#json-api) |
 | `WEB_PUBLIC_URL` | _(empty)_ | Only for a fixed external URL (e.g. `https://blocktop.example` behind a TLS proxy). Normally unset: the page builds its websocket URL from the address the browser used (`X-Forwarded-Proto` honoured) |
 | `WEB_ALLOWED_HOSTS` | _(empty)_ | Other names the web port may be reached by, comma separated: `blocktop.example.org`, `*.example.org`. Always allowed: IP addresses, names without a dot, private endings (`.lan`, `.local`, `.home.arpa`, `.internal`, `.home`, `.corp`, `.localdomain`, `.localhost`) and the name in `WEB_PUBLIC_URL`. `*` turns the check off |
+| `WEB_MAX_SESSIONS` | `3` | Browser pages that may be open at once, 1-50. Each is a process of its own of about 50 MB (measured with a month of history), next to the daemon in the same container, so three fit in the 256 MB of the example files; raise both together. One page more shows a notice that tries again every 5 seconds. The terminal UI, the JSON API and the metrics are not limited |
 | `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING` or `ERROR` |
 
 ## Keys

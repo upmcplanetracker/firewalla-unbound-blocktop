@@ -2,6 +2,14 @@
 
 Breaking changes and security fixes, newest first. For everything else, see the [releases](https://github.com/upmcplanetracker/firewalla-unbound-blocktop/releases).
 
+## v2.6.0
+
+No breaking changes, and nothing to change in your Quadlet or compose file, unless you keep more than three browser pages open.
+
+**New**
+
+- **At most 3 browser pages at once** (`WEB_MAX_SESSIONS`). Each page is a process of its own, and too many of them ran the container out of memory, which could also stop the daemon that collects your history. If you use more than three, raise the setting and the container's memory limit.
+
 ## v2.5.0
 
 **Breaking** (web UI, `/api/summary` and `/metrics`)

@@ -24,7 +24,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
-from blocktop import config, origin, startup
+from blocktop import config, origin, sessions, startup
 
 if TYPE_CHECKING:
     from aiohttp import web
@@ -223,6 +223,8 @@ def _web() -> int:
         log.error("no usable WEB_BIND address")
         return 2
 
+    limit = sessions.SessionLimit(cfg.web_max_sessions)
+
     class _Serve(Server):
         """Build the browser's websocket URL from the request, not the bind address."""
 
@@ -240,6 +242,10 @@ def _web() -> int:
             return app
 
         async def handle_index(self, request):  # type: ignore[no-untyped-def]
+            if not await limit.free():
+                return web.Response(
+                    text=limit.busy_page("blocktop"), content_type="text/html", status=503
+                )
             if not cfg.web_public_url:
                 proto = request.headers.get("X-Forwarded-Proto", request.scheme)
                 self.public_url = f"{'https' if proto == 'https' else 'http'}://{request.host}"
@@ -258,7 +264,12 @@ def _web() -> int:
                     cfg.web_public_url or request.host,
                 )
                 raise web.HTTPForbidden(text="cross-origin websocket refused")
-            return await super().handle_websocket(request)
+            try:
+                async with limit.hold():
+                    return await super().handle_websocket(request)
+            except sessions.NoFreeSession:
+                log.warning("refused a page: %d are open (WEB_MAX_SESSIONS)", limit.active)
+                raise web.HTTPServiceUnavailable(text="too many open pages") from None
 
     server = _Serve(
         f"{sys.executable} -m blocktop ui-web",

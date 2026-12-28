@@ -102,9 +102,9 @@ class Config:
     list_max_mb: int
     lists_unlisted_min_pct: int
     # Alerts
-    notify_url: str
+    notify_url: str = field(repr=False)  # the path is the topic: a secret
     notify_kind: str
-    notify_token: str
+    notify_token: str = field(repr=False)
     notify_stale_hours: int
     notify_cooldown_hours: int
     notify_lists: bool
@@ -133,6 +133,7 @@ class Config:
     web_port: int
     web_public_url: str
     web_allowed_hosts: tuple[str, ...]
+    web_max_sessions: int
     api_enabled: bool
     metrics_enabled: bool
     lookup_url: str
@@ -194,7 +195,7 @@ class _Env:
         if name in self._from_file:
             self.seen[name] = ("(read from file)", "file")
         else:
-            shown = "***" if _SECRET_NAME.search(name) else str(value)
+            shown = "***" if _SECRET_NAME.search(name) and value else str(value)
             if name in _SECRET_PATH and shown:
                 shown = re.sub(r"^(https?://[^/]*)?.*", lambda m: f"{m[1] or ''}/***", shown)
             self.seen[name] = (shown, "set" if was_set else "default")
@@ -490,6 +491,7 @@ def load(env: Mapping[str, str] | None = None, *, require_ssh: bool = True) -> C
         web_port=web_port,
         web_public_url=e.str_("WEB_PUBLIC_URL", "", _SAFE_URL).rstrip("/"),
         web_allowed_hosts=_allowed_hosts(e),
+        web_max_sessions=e.int_("WEB_MAX_SESSIONS", 3, 1, 50),
         api_enabled=(api := e.bool_("API_ENABLED", True)),
         metrics_enabled=e.bool_("METRICS_ENABLED", api),
         lookup_url=_lookup(e),
