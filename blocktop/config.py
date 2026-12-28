@@ -40,6 +40,7 @@ _SAFE_GLOB = re.compile(r"[A-Za-z0-9*?._-]{1,64}")
 _SAFE_LOOKUP = re.compile(
     r"https?://[A-Za-z0-9.:\[\]-]+(/[A-Za-z0-9._~/?=&%+:,-]*)?\{domain\}[A-Za-z0-9._~/?=&%+:,-]*"
 )
+_WEB_NAME = re.compile(r"(\*\.)?[a-z0-9_-]+(\.[a-z0-9_-]+)*")
 _SAFE_TOKEN = re.compile(r"[A-Za-z0-9._~+/=-]{0,512}")
 # Accepted spellings for every on/off setting (case-insensitive). The same "off" words also
 # turn off LOOKUP_URL and the "0 = off" numbers (HEARTBEAT_MINUTES, DEDUP_SECONDS).
@@ -131,6 +132,7 @@ class Config:
     web_hosts: tuple[str, ...]
     web_port: int
     web_public_url: str
+    web_allowed_hosts: tuple[str, ...]
     api_enabled: bool
     metrics_enabled: bool
     lookup_url: str
@@ -381,6 +383,21 @@ def _client_networks(
     return tuple(nets)
 
 
+def _allowed_hosts(env: _Env) -> tuple[str, ...]:
+    """``WEB_ALLOWED_HOSTS``: extra names the web UI may be opened by, comma separated.
+
+    A name, ``*.domain`` for everything below it, or ``*`` to turn the check off.
+    """
+    raw = env.str_("WEB_ALLOWED_HOSTS", "")
+    names = tuple(n.strip().lower() for n in raw.split(",") if n.strip())
+    if not all(n == "*" or _WEB_NAME.fullmatch(n) for n in names):
+        env.errors.append(
+            "WEB_ALLOWED_HOSTS: names separated by commas, without http:// or a port "
+            "(nas.example.org, *.example.org)"
+        )
+    return names
+
+
 def load(env: Mapping[str, str] | None = None, *, require_ssh: bool = True) -> Config:
     """Build a :class:`Config` from ``env`` (defaults to ``os.environ``).
 
@@ -472,6 +489,7 @@ def load(env: Mapping[str, str] | None = None, *, require_ssh: bool = True) -> C
         web_hosts=web_hosts,
         web_port=web_port,
         web_public_url=e.str_("WEB_PUBLIC_URL", "", _SAFE_URL).rstrip("/"),
+        web_allowed_hosts=_allowed_hosts(e),
         api_enabled=(api := e.bool_("API_ENABLED", True)),
         metrics_enabled=e.bool_("METRICS_ENABLED", api),
         lookup_url=_lookup(e),

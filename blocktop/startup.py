@@ -111,6 +111,12 @@ def summary_lines(cfg: Config, plan: list[Bind] | None = None) -> list[str]:
     if cfg.web_public_url:
         lines.append(f"  public URL for the browser: {cfg.web_public_url}")
     lines.append(
+        "  opened by: IP address, name without a dot, .lan and other private names"
+        + "".join(f", {n}" for n in cfg.web_allowed_hosts)
+        + (" and the public URL" if cfg.web_public_url else "")
+        + " (WEB_ALLOWED_HOSTS)"
+    )
+    lines.append(
         "  inside the container only: host exposure is set by compose.yaml/Quadlet PublishPort"
     )
     return lines
