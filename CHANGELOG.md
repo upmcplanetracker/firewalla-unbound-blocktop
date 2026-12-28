@@ -2,6 +2,16 @@
 
 Breaking changes and security fixes, newest first. For everything else, see the [releases](https://github.com/upmcplanetracker/firewalla-unbound-blocktop/releases).
 
+## v2.5.0
+
+**Breaking** (web UI, `/api/summary` and `/metrics`)
+
+- **The web port answers only under names it knows:** an IP address, a name without a dot, or a private name such as `pihole1.lan`. If you open it at a public DNS name (say `blocktop.example.org` through a reverse proxy), set `WEB_ALLOWED_HOSTS=blocktop.example.org` or `WEB_PUBLIC_URL` **before** you update. Otherwise it answers 403, and the page says what to set.
+
+**Security**
+
+- The check from v2.4.3 could be bypassed with DNS rebinding: a website that points its own name at blocktop's LAN address counted as blocktop's own page. It could then read the block history and, with `LIST_MANAGE_WEB=on`, change blocklists. `/api/summary` and `/metrics` could be read the same way.
+
 ## v2.4.4
 
 No breaking changes, and nothing to change in your Quadlet or compose file.

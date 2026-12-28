@@ -126,3 +126,18 @@ def test_bad_on_off_lists_the_spellings(tmp_path: Path) -> None:
     assert "WEB_ENABLED: must be on or off (also true/false" in text
     assert "HEARTBEAT_MINUTES: must be an integer" in text  # "on" has no number to mean
     assert "maybe" not in text
+
+
+def test_web_allowed_hosts(tmp_path: Path) -> None:
+    cfg = load({**base(tmp_path), "WEB_ALLOWED_HOSTS": "UI.example, *.p1.example,"})
+    assert cfg.web_allowed_hosts == ("ui.example", "*.p1.example")
+    assert load({**base(tmp_path), "WEB_ALLOWED_HOSTS": ""}).web_allowed_hosts == ()
+    assert load({**base(tmp_path), "WEB_ALLOWED_HOSTS": "*"}).web_allowed_hosts == ("*",)
+
+
+@pytest.mark.parametrize(
+    "value", ["http://ui.example", "ui.example:8084", "a b", "*.", "ui.example.", "a.*.b"]
+)
+def test_web_allowed_hosts_rejects(tmp_path: Path, value: str) -> None:
+    with pytest.raises(ConfigError, match="WEB_ALLOWED_HOSTS"):
+        load({**base(tmp_path), "WEB_ALLOWED_HOSTS": value})

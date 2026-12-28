@@ -7,7 +7,7 @@ which builds the lists; it also works with any list file in Unbound's format.
 ## How the two fit together
 
 ```
-firewalla-huge-blocklists (on the Firewalla, root cron, ~04:17)
+firewalla-huge-blocklists (on the Firewalla, pi's crontab with sudo, ~04:17)
   blocklists.env ──► update_dns.sh ──► unbound_local/<list>.conf  ──► Unbound blocks
                                               │                          │
                                               │ read-only over SSH       │ block log
@@ -17,7 +17,7 @@ firewalla-huge-blocklists (on the Firewalla, root cron, ~04:17)
 
 | | firewalla-huge-blocklists | blocktop |
 |---|---|---|
-| Runs | On the Firewalla (root, cron) | On another Linux host (container) |
+| Runs | On the Firewalla (as root, from `pi`'s crontab) | On another Linux host (container) |
 | Job | Downloads lists, converts them to Unbound `local-zone` files, de-duplicates, checks and restarts Unbound | Pulls the block log and reads the list files, shows what was blocked and by which list |
 | Writes on the Firewalla | `unbound_local/*.conf`, Unbound restarts | Only its own block log rotation (see [FIREWALLA.md](FIREWALLA.md)). List files are only read. With `LIST_MANAGE=on` (off by default) it also edits `blocklists.env` and runs `update_dns.sh`, so the script still does all the list work ([below](#managing-lists-from-blocktop-v200)) |
 | Needs the other? | No | No. Without list files every block shows as `(unlisted)` |

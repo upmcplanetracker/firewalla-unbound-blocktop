@@ -211,6 +211,7 @@ It only ever adds, and running it again adds nothing. With a new or restored dat
 | `METRICS_ENABLED` | follows `API_ENABLED` | With `WEB_ENABLED=true`, also serve Prometheus `GET /metrics` on the web port (same exposure, no login). See [Prometheus metrics](#prometheus-metrics) |
 | `API_ENABLED` | `true` | With `WEB_ENABLED=true`, also serve `GET /api/summary` on the web port (same exposure, no login). See [JSON API](#json-api) |
 | `WEB_PUBLIC_URL` | _(empty)_ | Only for a fixed external URL (e.g. `https://blocktop.example` behind a TLS proxy). Normally unset: the page builds its websocket URL from the address the browser used (`X-Forwarded-Proto` honoured) |
+| `WEB_ALLOWED_HOSTS` | _(empty)_ | Other names the web port may be reached by, comma separated: `blocktop.example.org`, `*.example.org`. Always allowed: IP addresses, names without a dot, private endings (`.lan`, `.local`, `.home.arpa`, `.internal`, `.home`, `.corp`, `.localdomain`, `.localhost`) and the name in `WEB_PUBLIC_URL`. `*` turns the check off |
 | `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING` or `ERROR` |
 
 ## Keys
@@ -252,6 +253,8 @@ Off by default. The UI has **no login**: anyone who can reach the port sees your
 Loopback only: publish `127.0.0.1:8080:8080` and `[::1]:8080:8080` instead (the default examples). Behind a reverse proxy with authentication, also set `WEB_PUBLIC_URL=https://blocktop.example`.
 
 Only the UI's own page may connect to it, so another website open in your browser cannot. If the page stays blank and the log says `refused a connection from the page …`, open the UI at the address the log names, or set `WEB_PUBLIC_URL` to the one you use.
+
+If the page says it was opened under a name it does not know, add that name to `WEB_ALLOWED_HOSTS`. The check covers the JSON API and the metrics too, and stops DNS rebinding: a website that points its own name at this host, so that your browser takes blocktop for a part of that site.
 
 ## JSON API
 

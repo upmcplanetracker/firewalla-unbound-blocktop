@@ -21,11 +21,17 @@ import sys
 import threading
 import time
 from datetime import datetime
+from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
 from blocktop import config, origin, startup
 
+if TYPE_CHECKING:
+    from aiohttp import web
+    from aiohttp.typedefs import Handler, Middleware
+
 HEALTH_MAX_AGE = 60
+_MAX_LOGGED_HOSTS = 50  # refused names logged, once each
 _RESTART_BACKOFF_MAX = 60
 
 # textual-serve's page leaves the keyboard unfocused until the terminal is clicked. Focus
@@ -177,6 +183,32 @@ def _daemon() -> int:
     return daemon_main(cfg)
 
 
+def _host_guard(cfg: config.Config, log: logging.Logger) -> Middleware:
+    """Refuse every request made under a name that is not this UI's (see :mod:`blocktop.origin`)."""
+    from aiohttp import web  # noqa: PLC0415
+
+    logged: set[str] = set()
+
+    @web.middleware
+    async def guard(request: web.Request, handler: Handler) -> web.StreamResponse:
+        if origin.host_allowed(request.host, cfg.web_public_url, cfg.web_allowed_hosts):
+            return await handler(request)
+        if request.host not in logged and len(logged) < _MAX_LOGGED_HOSTS:
+            logged.add(request.host)
+            log.warning(
+                "refused a request for the name %.200r. If that is this UI's address, add the "
+                "name to WEB_ALLOWED_HOSTS",
+                request.host,
+            )
+        raise web.HTTPForbidden(
+            text="This page was opened under a name it does not know, so it was refused "
+            "(protection against DNS rebinding).\n\nIf the name in your address bar is yours, "
+            "add it to WEB_ALLOWED_HOSTS and restart, or open the page by IP address.\n"
+        )
+
+    return guard
+
+
 def _web() -> int:
     cfg = _load(require_ssh=False)
     _logging(cfg.log_level, cfg.tz)
@@ -196,6 +228,7 @@ def _web() -> int:
 
         async def _make_app(self):  # type: ignore[no-untyped-def]
             app = await super()._make_app()
+            app.middlewares.append(_host_guard(cfg, log))
             if cfg.api_enabled:
                 from blocktop.api import add_routes  # noqa: PLC0415
 

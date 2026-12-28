@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "blocktop"
-version = "0.1.0"
+dynamic = ["version"]
 description = "htop-style TUI of what Unbound on Firewalla blocks."
 readme = "README.md"
 license = "MIT"
@@ -25,6 +25,9 @@ dev = [
 
 [project.scripts]
 blocktop = "blocktop.cli:main"
+
+[tool.hatch.version]
+path = "blocktop/__init__.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["blocktop"]

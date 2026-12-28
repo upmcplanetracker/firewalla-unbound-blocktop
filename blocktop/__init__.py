@@ -1,3 +1,3 @@
 """blocktop: htop-style dashboard of what Unbound on Firewalla blocks."""
 
-__version__ = "2.4.4"
+__version__ = "2.5.0"
