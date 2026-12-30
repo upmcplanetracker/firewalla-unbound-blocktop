@@ -141,3 +141,30 @@ def test_web_allowed_hosts(tmp_path: Path) -> None:
 def test_web_allowed_hosts_rejects(tmp_path: Path, value: str) -> None:
     with pytest.raises(ConfigError, match="WEB_ALLOWED_HOSTS"):
         load({**base(tmp_path), "WEB_ALLOWED_HOSTS": value})
+
+
+def _uncommented_example() -> dict[str, str]:
+    """``.env.example`` as Podman reads it, with every commented-out setting turned on."""
+    text = (Path(__file__).parents[1] / ".env.example").read_text(encoding="utf-8")
+    env = {}
+    for line in text.splitlines():
+        name, sep, value = line.removeprefix("# ").partition("=")
+        if sep and name.replace("_", "").isalnum() and name.isupper():
+            env[name] = value  # no quotes, no comments removed: that is what --env-file does
+    return env
+
+
+def test_every_setting_in_the_example_loads_as_podman_reads_it(tmp_path: Path) -> None:
+    env = {k: v for k, v in _uncommented_example().items() if not k.endswith("_FILE")}
+    assert {"LIST_MANAGE_WEB", "NOTIFY_LISTS", "WEB_MAX_SESSIONS"} <= env.keys()
+    cfg = load(env | base(tmp_path))
+    assert (cfg.list_manage_web, cfg.notify_lists, cfg.client_names_firewalla) == (
+        False,
+        True,
+        True,
+    )
+
+
+def test_a_comment_behind_a_value_is_named_in_the_error(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match=r"LIST_MANAGE: .*comment after it"):
+        load(base(tmp_path) | {"LIST_MANAGE": "off   # not now"})

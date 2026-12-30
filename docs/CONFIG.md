@@ -1,6 +1,6 @@
 # Configuration
 
-Everything is set with environment variables (`.env` for compose, `~/.config/blocktop/blocktop.env` for the Quadlet). Any variable can instead be given as `<NAME>_FILE=/path`, in which case the file's contents are used. That keeps values out of `inspect` output.
+Everything is set with environment variables (`.env` for compose, `~/.config/blocktop/blocktop.env` for the Quadlet). Any variable can instead be given as `<NAME>_FILE=/path`, in which case the file's contents are used. That keeps values out of `inspect` output. Put comments on a line of their own: Podman takes everything after the `=` as the value, a `# comment` too.
 
 On/off settings accept `on`/`off`, `true`/`false`, `yes`/`no`, `y`/`n`, `1`/`0` and `enable`/`disable` (`enabled`/`disabled`), in any case. The same off words also turn off `LOOKUP_URL`, `HEARTBEAT_MINUTES` and `DEDUP_SECONDS`.
 

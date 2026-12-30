@@ -106,7 +106,7 @@ def add_routes(app: web.Application, cfg: Config) -> None:
 
     async def handle(request: web.Request) -> web.Response:
         raw = request.query.get("top", str(DEFAULT_TOP))
-        if not raw.isdigit() or len(raw) > 4:
+        if not raw.isdecimal() or len(raw) > 4:
             raise web.HTTPBadRequest(text="top must be a non-negative integer")
         body = await asyncio.to_thread(_build, cfg, int(raw))
         return web.json_response(body, headers={"Cache-Control": "no-store"})

@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.7
 # blocktop: htop-style dashboard of what Unbound on Firewalla blocks.
-# Runs as 1000:1000 with a read-only rootfs. Pin PYTHON_IMAGE to a digest in releases
-# (Dependabot keeps it current): python:3.13-slim-trixie@sha256:<digest>
+# Runs as 1000:1000 with a read-only rootfs. The base image is pinned to a digest, which
+# Dependabot keeps current. Both FROM lines must name the same one.
 
 # ---------------------------------------------------------------- build ----
 FROM python:3.15-slim-trixie@sha256:614f36057c9e5cc2d5e0f537d9e6986170e27bc010d05aefe969ab3e11da9f5f AS build

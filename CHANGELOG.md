@@ -2,6 +2,14 @@
 
 Breaking changes and security fixes, newest first. For everything else, see the [releases](https://github.com/upmcplanetracker/firewalla-unbound-blocktop/releases).
 
+## v2.6.2
+
+No breaking changes.
+
+**Fixed**
+
+- `.env.example` had three settings with a comment behind the value. Podman keeps such a comment as part of the value, so removing the `#` in front of `LIST_MANAGE_WEB`, `CLIENT_NAMES_FIREWALLA` or `NOTIFY_LISTS` stopped the container with a configuration error. The comments have their own lines now, and the error says what is wrong.
+
 ## v2.6.1
 
 No breaking changes, and the app works as before.
