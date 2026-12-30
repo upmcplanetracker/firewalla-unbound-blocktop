@@ -86,6 +86,7 @@ class Daemon:
         self.last_ondemand = 0
         self.started = now
         self.sender = sender or (alerts.http_sender(cfg) if cfg.notify_url else None)
+        self.devices = alerts.DeviceWatch(cfg)
         self.next_alert_check = now + alerts.CHECK_EVERY
         self.next_heartbeat = now + cfg.heartbeat_minutes * 60
         self.next_acl = now + cfg.pull_startup_delay
@@ -311,7 +312,7 @@ class Daemon:
             return
         self.next_alert_check = now + alerts.CHECK_EVERY
         try:
-            alerts.check(self.conn, self.cfg, now, self.started, self.sender)
+            alerts.check(self.conn, self.cfg, now, self.started, self.sender, devices=self.devices)
         except Exception as exc:  # a bug or odd data: alerts must never stop the pull
             log.warning("alert check failed: %s", exc)
 

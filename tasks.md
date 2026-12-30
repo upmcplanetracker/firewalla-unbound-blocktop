@@ -215,4 +215,10 @@ Done: v1 (§12/§14), v1.1 (§15), v1.2 (§16). Current: plan.md §18. Branch: `
 ## §47 audit
 - [x] `.env.example`: no comments behind values, test that every line of it loads
 - [x] docs: ACL log rotation interval, Dockerfile header
+- [x] PR → `main`
+
+## §48 hours view; alerts per device
+- [x] `heatmap.py`, view 7, hour screen, week by hour on the client screen
+- [x] `DeviceWatch`: busy devices, watched lists; Health line
+- [x] tests, docs, CHANGELOG.md, version
 - [ ] PR → `main`

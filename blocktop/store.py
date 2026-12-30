@@ -8,6 +8,7 @@ insert ``pull_requests`` rows.
 from __future__ import annotations
 
 import itertools
+import json
 import os
 import re
 import sqlite3
@@ -595,6 +596,41 @@ def top_sites(
 def total(conn: sqlite3.Connection, since: int) -> int:
     """Total counted blocks since ``since``."""
     return sum(int(n) for _, n in _domain_counts(conn, since, "%"))
+
+
+def quarter_hours(
+    conn: sqlite3.Connection, since: int, *, substring: str = "", client: str = ""
+) -> dict[int, int]:
+    """Blocks per quarter of an hour since ``since``: ``start (epoch seconds) → count``.
+
+    Quarters, not hours: some time zones are 30 or 45 minutes off UTC. ``client`` limits it to
+    one device.
+    """
+    like = f"%{substring.lower()}%" if substring else "%"
+    return {
+        int(start): int(n)
+        for start, n in conn.execute(
+            "SELECT bucket - bucket % 900, SUM(n) FROM hits"
+            " WHERE bucket >= ? AND domain LIKE ? AND (? = '' OR client = ?) GROUP BY 1",
+            (since, like, client, client),
+        )
+    }
+
+
+def span_top(  # one short span: the primary key starts with the bucket
+    conn: sqlite3.Connection, start: int, end: int, limit: int, *, by: str, substring: str = ""
+) -> list[tuple[str, int]]:
+    """Top ``limit`` domains or clients (``by``) of ``[start, end)``."""
+    like = f"%{substring.lower()}%" if substring else "%"
+    column = {"domain": "domain", "client": "client"}[by]
+    return [
+        (str(k), int(n))
+        for k, n in conn.execute(
+            f"SELECT {column}, SUM(n) FROM hits WHERE bucket >= ? AND bucket < ?"  # noqa: S608 - a literal above
+            " AND domain LIKE ? GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT ?",
+            (start, end, like, limit),
+        )
+    ]
 
 
 def oldest_bucket(conn: sqlite3.Connection) -> int | None:
@@ -1273,6 +1309,7 @@ def forget_clients(conn: sqlite3.Connection) -> dict[str, int]:
         ).rowcount
         done["clients"] = conn.execute("DELETE FROM clients").rowcount
         done["acl_events"] = conn.execute("DELETE FROM acl_events").rowcount
+        conn.execute("DELETE FROM alerts_sent WHERE key LIKE 'client\\_%' ESCAPE '\\'")
         meta_set(conn, acl_since=None)
     return done
 
@@ -1295,6 +1332,36 @@ def client_total(conn: sqlite3.Connection, client: str, since: int) -> int:
         "SELECT COALESCE(SUM(n), 0) FROM hits WHERE client=? AND bucket >= ?", (client, since)
     ).fetchone()
     return int(row[0])
+
+
+def client_hours(conn: sqlite3.Connection, start: int, end: int) -> dict[str, dict[int, int]]:
+    """Blocks per client and hour of ``[start, end)``: ``client → {hours before end: count}``."""
+    out: dict[str, dict[int, int]] = {}
+    for client, hour, n in conn.execute(
+        "SELECT client, (? - 1 - bucket) / 3600, SUM(n) FROM hits"
+        " WHERE bucket >= ? AND bucket < ? GROUP BY 1, 2",
+        (end, start, end),
+    ):
+        out.setdefault(str(client), {})[int(hour)] = int(n)
+    return out
+
+
+def client_list_hits(
+    conn: sqlite3.Connection, start: int, end: int, files: Sequence[str]
+) -> list[tuple[str, str, int]]:
+    """``(client, domain, count)`` of blocks in ``[start, end)`` whose zone is in one of the
+    list ``files``, whether or not Unbound credits that list. Most blocks first."""
+    return [
+        (str(client), str(domain), int(n))
+        for client, domain, n in conn.execute(
+            "SELECT h.client, h.domain, SUM(h.n) FROM hits h"
+            " WHERE h.bucket >= ? AND h.bucket < ? AND EXISTS ("
+            " SELECT 1 FROM list_zones z WHERE z.zone = h.zone"
+            " AND z.file IN (SELECT value FROM json_each(?)))"
+            " GROUP BY 1, 2 ORDER BY 3 DESC, 1, 2",
+            (start, end, json.dumps(list(files))),
+        )
+    ]
 
 
 class ClientNames(NamedTuple):
