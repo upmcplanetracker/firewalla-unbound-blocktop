@@ -76,7 +76,8 @@ Each pull samples Unbound's counters *before* listing the log, so every block lo
 ## Trends, alerts, API
 
 - **Trends:** each count is compared with `[since − span, since)`, the previous period of the same length, via `counts_between` (daily rollup for whole UTC days, minute buckets at the ends). Skipped unless the DB covers that whole period.
-- **Alerts:** the daemon evaluates its own `meta` once a minute (`blocktop.alerts`); sending is stdlib `urllib` with a 10 s timeout.
+- **Alerts:** the daemon evaluates its own `meta` once a minute (`blocktop.alerts`); sending is stdlib `urllib` with a 10 s timeout. Alerts per device (`alerts.DeviceWatch`) read `hits`, once per pull; they are events, so their `alerts_sent` rows stay until the cooldown is over instead of being resolved.
+- **Hours view:** `hits` summed per quarter of an hour (some time zones are not whole hours off UTC) and arranged in local days by `blocktop.heatmap`; read again only after a pull or in a new hour.
 - **API:** `blocktop web` adds `/api/summary` to textual-serve's aiohttp app; each request opens its own read-only connection in a worker thread. `/metrics` (Prometheus, `blocktop/metrics.py`) is registered the same way and cached for 15 s.
 - **Allow list:** each pull reads `ALLOW_FILE` and stores the parsed names in `meta.allow_list`.
 

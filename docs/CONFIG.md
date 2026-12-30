@@ -135,6 +135,9 @@ Off until `NOTIFY_URL` is set. Checked once a minute from the daemon's own statu
 | `NOTIFY_TOKEN` | _(empty)_ | Sent as `Authorization: Bearer …`. Masked in the startup summary; prefer `NOTIFY_TOKEN_FILE` |
 | `NOTIFY_STALE_HOURS` | `3` | Alert when no pull has succeeded for this long (counted from daemon start if it never succeeded) |
 | `NOTIFY_COOLDOWN_HOURS` | `6` | Re-send an alert that is still active at most this often |
+| `NOTIFY_CLIENTS` | `off` | Also alert per device. Needs `CLIENTS=on`. See [Alerts per device](#alerts-per-device) |
+| `NOTIFY_CLIENT_MIN` | `300` | Blocks in an hour below which a device is never reported as unusually busy (10-1000000) |
+| `NOTIFY_CLIENT_LISTS` | _(empty)_ | Blocklists to watch, comma separated, by the name in the Lists view or the file name: a device blocked from a domain on one of them is reported, e.g. `hagezi_tif` |
 | `NOTIFY_LISTS` | `true` | Also alert on blocklist problems. Needs `LIST_MANAGE=on`, which is what reads `update_dns.sh`'s status |
 
 Conditions: `stale`, `breaker` (circuit breaker open), `rotation` (checksum mismatch, `log_reopen` failed, or an interrupted rotation that could not be undone), `disk` (`MIN_FREE_MB` reached). Each sends once, reminds after the cooldown while still active, and sends one "resolved" message when it clears. A failed send is retried a minute later.
@@ -151,6 +154,17 @@ With `LIST_MANAGE=on` also:
 `NOTIFY_URL` must be the final address: a redirect (http to https) is not followed and the log says where it points.
 
 `update_dns.sh` 3.3.0 and newer can send the first three itself, straight from the Firewalla after its nightly run. If you turn that on, set `NOTIFY_LISTS=off` here so you don't get them twice.
+
+### Alerts per device
+
+With `CLIENTS=on` and `NOTIFY_CLIENTS=on`, checked after every pull:
+
+- **Unusually busy** (`client_busy:<MAC>`): a device had at least `NOTIFY_CLIENT_MIN` blocks in an hour, and at least twice as many as in its busiest hour of the 7 days before. That is often an app that keeps retrying, or something new on the device. A device needs a day of history first.
+- **On a list you watch** (`client_list:<MAC>`): a device asked for a domain on one of `NOTIFY_CLIENT_LISTS`, even once. Meant for threat lists; on an ad list, every device would do it. It counts whether or not Unbound credits that list with the block. A list that `update_dns.sh` writes with `DEDUPE=true` leaves out what an earlier list already has, so put threat lists first in `blocklists.env`.
+
+Each comes at most once per device and `NOTIFY_COOLDOWN_HOURS`, and there is no "resolved" message. The Health view shows whether they are on, and names a watched list that doesn't exist.
+
+The message names the device and the domains. On a public server like ntfy.sh, anyone who knows the topic can read it.
 
 One failed download is not an alert: the list keeps its previous version, and `lists_stale` follows if it goes on.
 
@@ -223,7 +237,8 @@ The header's `next:` is the next scheduled pull with a countdown, e.g. `next: 11
 
 | Key | Action |
 |---|---|
-| `1` … `6` / `Tab` | Domains · Clients (blocks per device, `CLIENTS=on`) · TLDs · Health · New (first blocked in the last `NEW_WINDOW_HOURS`) · Lists (blocks per blocklist) |
+| `1` … `7` | Domains · Clients (blocks per device, `CLIENTS=on`) · TLDs · Health · New (first blocked in the last `NEW_WINDOW_HOURS`) · Lists (blocks per blocklist) · Hours (heatmap: a row per day, a column per hour) |
+| `Tab` | Next column of the view (last hour, 24 h, 7 d, 30 d) |
 | `o` | Look up the highlighted site or domain (`LOOKUP_URL`, default Cisco Talos). Web UI: opens a new tab. Terminal: copies the link (OSC 52) and shows it, since the container has no browser. Off in the TLDs view |
 | Drill-down: links / `o` | One clickable lookup link per level (`a.b.nytimes.com` · `b.nytimes.com` · `nytimes.com`); `o` opens the full name |
 | `t` | Blocklist tag on each domain in the flat Domains view (`g`) |
@@ -236,11 +251,20 @@ The header's `next:` is the next scheduled pull with a countdown, e.g. `next: 11
 | Trend marks (legend under the columns; `?` explains every symbol) | Next to each count: `▲` at least 25% more than the previous period of the same length, `▼` at least 20% fewer, `★` none before. Shown only once the database holds that whole previous period |
 | `x` | Expand / collapse every site into a subdomain tree (default: collapsed to the registrable site, e.g. `doubleclick.net`) |
 | `g` | Group by site / flat list of full domains |
-| `Enter` | On a site row: expand or collapse it. On a domain row: drill down: per-window counts, 24 h hourly sparkline, matching blocklist zone, query types, clients (`CLIENTS=on`), allow commands. On a client row: name, MAC, IPs, network, per-window counts and its top blocked domains (Enter on one drills down) |
+| `Enter` | On a site row: expand or collapse it. On a domain row: drill down: per-window counts, 24 h hourly sparkline, matching blocklist zone, query types, clients (`CLIENTS=on`), allow commands. On a client row: name, MAC, IPs, network, per-window counts, its last 7 days by hour and its top blocked domains (Enter on one drills down). On an hour in the Hours view: its devices (`CLIENTS=on`) and top domains |
 | Drill-down: `a` | Copy the allow commands (OSC 52). See [Allowing a domain](FIREWALLA.md#allowing-a-domain) |
-| `p` / `e` / `?` / `q` | Pause · export CSV+JSON of Domains/Clients/TLDs/New/Lists to `/data/db/exports` (`blocktop-<view>-<local time><UTC offset>`, so the repeated hour when DST ends never reuses a name) · help · quit |
+| `p` / `e` / `?` / `q` | Pause · export CSV+JSON of Domains/Clients/TLDs/New/Lists/Hours to `/data/db/exports` (`blocktop-<view>-<local time><UTC offset>`, so the repeated hour when DST ends never reuses a name) · help · quit |
 | Live window: `f` / `/` / `Esc` | Follow off / on · filter · back |
 | Drill-down, client and help screens: `Esc` (or `q`) | Exit, back to the screen underneath (shown as `esc Exit` in the footer) |
+
+### Hours view
+
+Blocks per hour, in your time zone, for up to 31 days (no more than `DAYS_KEEP_DATA`). The first row is the average per hour of the day. From 164 columns on, each cell also shows the count; narrower terminals show only shades.
+
+- The brightest shade starts at the 95th percentile, so one burst doesn't make every other hour look alike.
+- `·` means no data: before the history starts, or still to come.
+- `/` filters by domain, as everywhere: which hours does a site show up in?
+- When summer time ends, the repeated hour is counted into one cell; when it starts, the skipped hour stays empty.
 
 ## Web UI on your LAN
 

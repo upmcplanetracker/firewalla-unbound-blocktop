@@ -6,6 +6,9 @@ snapshot of ``update_dns.sh --status``. Each active condition is sent once, re-s
 ``NOTIFY_COOLDOWN_HOURS`` while it stays active, and followed by one "resolved" message
 when it clears. ``alerts_sent`` records what has been sent, so a daemon restart neither
 re-sends nor forgets an active alert.
+
+With ``NOTIFY_CLIENTS=on`` also per device (:class:`DeviceWatch`). Those are events, not
+conditions: no "resolved" message, and at most one per device and kind within the cooldown.
 """
 
 from __future__ import annotations
@@ -23,13 +26,19 @@ from email.message import Message
 from typing import IO
 from urllib.parse import urlsplit
 
-from blocktop import listmgr, store
+from blocktop import clients, listmgr, store
 from blocktop.config import Config
 
 log = logging.getLogger(__name__)
 
 CHECK_EVERY = 60  # seconds between evaluations
 SEND_TIMEOUT = 10.0
+HOUR = 3600
+DEVICE_PREFIX = "client_"  # keys of per-device alerts
+DEVICE_HISTORY_HOURS = 7 * 24  # what "normal" is measured on
+DEVICE_MIN_HISTORY_HOURS = 24  # a device needs this much before it can stand out
+DEVICE_FACTOR = 2  # times its busiest hour
+MAX_NAMED = 5  # domains in one message
 
 
 @dataclass(frozen=True, slots=True)
@@ -154,9 +163,122 @@ def evaluate(cfg: Config, meta: dict[str, str], now: int, started: int) -> dict[
     return active
 
 
-def check(conn: sqlite3.Connection, cfg: Config, now: int, started: int, send: Sender) -> None:
+class DeviceWatch:
+    """Devices with far more blocks than usual, or blocked from a domain on a list you named.
+
+    Looks at the newest hour of data (or the hours since the previous pull, if pulls are rarer)
+    and only after a pull, because nothing changes in between.
+    """
+
+    def __init__(self, cfg: Config) -> None:
+        self.cfg = cfg
+        self._seen: str | None = None  # last_success the result belongs to
+        self._found: list[Alert] = []
+        self._unknown: list[str] = []
+
+    def alerts(self, conn: sqlite3.Connection, meta: dict[str, str]) -> list[Alert]:
+        """Current device alerts."""
+        last_success = _num(meta, "last_success")
+        if not self.cfg.notify_clients or not last_success:
+            return []
+        if meta["last_success"] != self._seen:
+            end = last_success - last_success % 60 + 60
+            hours = -(-self.cfg.pull_interval_minutes // 60)
+            names = store.client_names(conn)
+            self._found = [
+                *self._busy(conn, end, hours, names),
+                *self._listed(conn, end, hours, names),
+            ]
+            self._seen = meta["last_success"]
+        return self._found
+
+    def _busy(
+        self, conn: sqlite3.Connection, end: int, hours: int, names: clients.Names
+    ) -> list[Alert]:
+        """More than :data:`DEVICE_FACTOR` times the busiest hour of the last 7 days."""
+        out = []
+        span = DEVICE_HISTORY_HOURS + hours
+        for client, counts in store.client_hours(conn, end - span * HOUR, end).items():
+            peak = max((n for hour, n in counts.items() if hour < hours), default=0)
+            before = max((n for hour, n in counts.items() if hour >= hours), default=0)
+            if (
+                not clients.is_device(client)
+                or peak < self.cfg.notify_client_min
+                or max(counts) < hours + DEVICE_MIN_HISTORY_HOURS
+                or peak < DEVICE_FACTOR * before
+            ):
+                continue
+            top = store.client_domains(conn, client, end - hours * HOUR, MAX_NAMED)
+            name = clients.label(self.cfg, client, names)
+            out.append(
+                Alert(
+                    f"{DEVICE_PREFIX}busy:{client}",
+                    "blocktop: a device is blocked far more than usual",
+                    f"{name}: {peak:,} blocks in an hour. Its busiest hour in the 7 days before "
+                    f"had {before:,}. Most: {', '.join(f'{d} ({n:,})' for d, n in top)}",
+                )
+            )
+        return out
+
+    def _listed(
+        self, conn: sqlite3.Connection, end: int, hours: int, names: clients.Names
+    ) -> list[Alert]:
+        """Blocked from a domain on one of ``NOTIFY_CLIENT_LISTS``."""
+        wanted = self.cfg.notify_client_lists
+        if not wanted:
+            return []
+        files, unknown = find_lists(wanted, store.lists_all(conn))
+        if unknown and unknown != self._unknown:
+            log.warning("NOTIFY_CLIENT_LISTS: no blocklist called %s", ", ".join(unknown))
+        self._unknown = unknown
+        hits: dict[str, list[tuple[str, int]]] = {}
+        for client, domain, n in store.client_list_hits(conn, end - hours * HOUR, end, files):
+            hits.setdefault(client, []).append((domain, n))
+        out = []
+        for client, found in hits.items():
+            name = clients.label(self.cfg, client, names)
+            more = f" and {len(found) - MAX_NAMED} more" if len(found) > MAX_NAMED else ""
+            out.append(
+                Alert(
+                    f"{DEVICE_PREFIX}list:{client}",
+                    "blocktop: blocked by a list you watch",
+                    f"{name} asked for: "
+                    + ", ".join(f"{d} ({n:,})" for d, n in found[:MAX_NAMED])
+                    + f"{more}. Watched: {', '.join(wanted)}.",
+                )
+            )
+        return out
+
+
+def find_lists(
+    wanted: tuple[str, ...], known: list[store.ListFileRow]
+) -> tuple[list[str], list[str]]:
+    """``(files, unknown names)`` for list names or file names, upper and lower case alike."""
+    files, unknown = [], []
+    for want in wanted:
+        found = [
+            r.file for r in known if not r.removed and want in {r.name.lower(), r.file.lower()}
+        ]
+        files += found
+        if not found:
+            unknown.append(want)
+    return files, unknown
+
+
+def check(
+    conn: sqlite3.Connection,
+    cfg: Config,
+    now: int,
+    started: int,
+    send: Sender,
+    *,
+    devices: DeviceWatch | None = None,
+) -> None:
     """Send new / due / resolved alerts and record them in ``alerts_sent``."""
-    active = evaluate(cfg, store.meta_all(conn), now, started)
+    meta = store.meta_all(conn)
+    active = evaluate(cfg, meta, now, started)
+    if devices is not None:
+        active |= {a.key: a for a in devices.alerts(conn, meta)}
     sent = {str(k): int(t) for k, t in conn.execute("SELECT key, last_sent_utc FROM alerts_sent")}
     cooldown = cfg.notify_cooldown_hours * 3600
     for key, alert in active.items():
@@ -170,6 +292,12 @@ def check(conn: sqlite3.Connection, cfg: Config, now: int, started: int, send: S
                 (key, now),
             )
     for key in sent.keys() - active.keys():
+        if key.startswith(DEVICE_PREFIX):
+            # Kept until the cooldown is over: a device that does it every other hour would
+            # otherwise be reported every other hour.
+            if not 0 <= now - sent[key] < cooldown:
+                conn.execute("DELETE FROM alerts_sent WHERE key=?", (key,))
+            continue
         cleared = Alert(key, f"blocktop: resolved ({key})", f"The {key} alert has cleared.")
         if _deliver(send, cleared, resolved=True):
             conn.execute("DELETE FROM alerts_sent WHERE key=?", (key,))

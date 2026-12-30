@@ -728,3 +728,10 @@ Branches `fix/boundary-hardening-5` here and in firewalla-huge-blocklists. Each 
 - Same keys, JSON and "resolved" messages as blocktop. Sent at the very end, after any undo, so the message says how the box was left.
 - URL and token go to curl through stdin, not the command line, which every user on the box can read.
 - A problem with the alerts never changes the result of the update.
+
+## 48. Hours view and alerts per device (Dec 30 2026, branch `feat/heatmap-and-device-alerts`, v2.7.0)
+- **Hours view:** a row per local day, a column per hour. Counted per quarter of an hour, because some time zones are not whole hours off UTC. The brightest shade is the 95th percentile, or one burst would flatten everything else. Read once per pull: it scans up to 31 days of `hits`.
+- **What is unusual for a device?** Compared with its own busiest hour of the last 7 days, not with an average: a TV that is only used in the evening would exceed its average every evening. No exceptions list needed, because a noisy device raises its own bar.
+- **Watched lists** look at every list that has the zone, not only at the one Unbound credits.
+- **Events, not conditions:** no "resolved", and at most one per device, kind and cooldown.
+- Several Firewallas: considered and dropped, there is no second one to use it with.

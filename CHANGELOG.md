@@ -2,6 +2,19 @@
 
 Breaking changes and security fixes, newest first. For everything else, see the [releases](https://github.com/upmcplanetracker/firewalla-unbound-blocktop/releases).
 
+## v2.7.0
+
+No breaking changes, and nothing to change in your Quadlet or compose file.
+
+**New**
+
+- **`7 Hours`: a heatmap of blocks by hour**, a row per day. Enter on an hour shows what was blocked then, and from which devices. The client screen shows the same for one device. [Details](docs/CONFIG.md#hours-view).
+- **Alerts per device** (`NOTIFY_CLIENTS=on`, off by default): a device is blocked far more than usual, or asked for a domain on a blocklist you watch (`NOTIFY_CLIENT_LISTS`). Needs `CLIENTS=on` and `NOTIFY_URL`. [Details](docs/CONFIG.md#alerts-per-device).
+
+**Fixed**
+
+- The docs said `Tab` switches views. It moves between the columns, and always did.
+
 ## v2.6.2
 
 No breaking changes.

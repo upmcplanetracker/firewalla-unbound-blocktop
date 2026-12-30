@@ -15,7 +15,7 @@ from zoneinfo import ZoneInfo
 
 from rich.text import Text
 
-from blocktop import listmgr, store
+from blocktop import heatmap, listmgr, store
 from blocktop.config import Config
 from blocktop.windows import Window, human_span, windows
 
@@ -23,6 +23,7 @@ from blocktop.windows import Window, human_span, windows
 # daemon can hold the write lock for longer (indexing a large list): the write is then not
 # made, and the caller tells the user, instead of the exception ending the TUI.
 WRITE_BUSY_MS = 5000
+HEAT_DAYS = 31  # rows of the Hours view
 _W = TypeVar("_W")
 
 STATUS_STYLE = {
@@ -203,6 +204,7 @@ class Reader:
     def __init__(self, cfg: Config) -> None:
         self.cfg = cfg
         self._conn: sqlite3.Connection | None = None
+        self._bt_heat: tuple[tuple[object, ...], list[heatmap.Day]] = ((), [])
 
     def conn(self) -> sqlite3.Connection | None:
         """Read-only connection, or ``None`` until the DB exists."""
@@ -370,6 +372,48 @@ class Reader:
         """Earliest minute bucket held (how much baseline there is)."""
         conn = self.conn()
         return store.oldest_bucket(conn) if conn else None
+
+    def heat(self, substring: str) -> list[heatmap.Day]:
+        """Blocks per hour of each day held, at most :data:`HEAT_DAYS`, newest first.
+
+        Reads every block of those days, so it runs again only after a pull, or in a new hour.
+        """
+        conn, now = self.conn(), self.now()
+        if conn is None:
+            return []
+        key = (substring, now // 3600, store.meta_get(conn, "last_success"))
+        if key != self._bt_heat[0]:
+            days = min(HEAT_DAYS, self.cfg.days_keep_data)
+            self._bt_heat = key, self._bt_days(conn, now, days, substring=substring)
+        return self._bt_heat[1]
+
+    def client_heat(self, client: str) -> list[heatmap.Day]:
+        """The same for one device, a week."""
+        conn = self.conn()
+        if conn is None:
+            return []
+        return self._bt_days(conn, self.now(), min(7, self.cfg.days_keep_data), client=client)
+
+    def _bt_days(
+        self,
+        conn: sqlite3.Connection,
+        now: int,
+        days: int,
+        *,
+        substring: str = "",
+        client: str = "",
+    ) -> list[heatmap.Day]:
+        tz = self.cfg.tz
+        since = heatmap.first_midnight(now, days, tz)
+        counts = store.quarter_hours(conn, since, substring=substring, client=client)
+        return heatmap.build(counts, now, days, tz, store.oldest_bucket(conn))
+
+    def span_top(self, start: int, end: int, by: str, substring: str = "") -> list[tuple[str, int]]:
+        """Top domains or clients (``by``) between two times."""
+        conn = self.conn()
+        if conn is None:
+            return []
+        return store.span_top(conn, start, end, self.cfg.top_n, by=by, substring=substring)
 
     def newly(self, substring: str) -> tuple[int, list[tuple[str, int, int, int]]]:
         """``(since, rows)`` for the Newly blocked view."""

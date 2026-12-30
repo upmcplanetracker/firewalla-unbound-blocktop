@@ -33,7 +33,7 @@ from textual.widget import Widget
 from textual.widgets import ContentSwitcher, DataTable, Footer, Input, Sparkline, Static
 from textual.widgets._footer import FooterKey  # not re-exported by textual.widgets
 
-from blocktop import clients, listmgr, manage
+from blocktop import alerts, clients, heatmap, listmgr, manage
 from blocktop.allow import allow_commands
 from blocktop.config import Config
 from blocktop.lookup import lookup_chain, lookup_url
@@ -69,8 +69,10 @@ VIEWS = {
     "health": "4 Health",
     "new": "5 New",
     "lists": "6 Lists",
+    "hours": "7 Hours",
 }
 NARROW = 120
+HEAT_NUMBERS_WIDTH = 164  # the Hours view shows counts from this width on, else only shades
 BAR_MIN_WIDTH = 90  # narrower terminals drop the Domains / TLDs bar to fit names
 PCT_MIN_COVERAGE = 0.9  # show a window's block % only if stats cover this much of it
 
@@ -190,6 +192,20 @@ def allow_lines(names: list[str], status: str | None, path: str) -> list[str]:
     ]
 
 
+def device_alert_line(reader: Reader) -> str:
+    """Health-view line for ``NOTIFY_CLIENTS=on``, with what keeps it from working."""
+    cfg = reader.cfg
+    if not cfg.notify_url:
+        return "Device alerts: off, NOTIFY_URL is not set"
+    text = f"Device alerts: on (from {cfg.notify_client_min:,} blocks in an hour)"
+    if cfg.notify_client_lists:
+        text += f", lists watched: {', '.join(cfg.notify_client_lists)}"
+        unknown = alerts.find_lists(cfg.notify_client_lists, reader.lists_all())[1]
+        if unknown:
+            text += f"  ⚠ no list called {', '.join(unknown)}"
+    return text
+
+
 def client_lines(reader: Reader, st: Status, now: int) -> list[str]:
     """Health-view lines for the dnsmasq ACL log (``CLIENTS=on``)."""
     cfg = reader.cfg
@@ -208,6 +224,8 @@ def client_lines(reader: Reader, st: Status, now: int) -> list[str]:
             f"  Firewalla device names: {st.names or 'not read yet'} "
             f"(read {ago(st.names_checked, now)}, with every client-log read)"
         )
+    if cfg.notify_clients:
+        lines.append(f"  {device_alert_line(reader)}")
     if st.acl_gaps:
         lines.append(
             f"  gaps: {st.acl_gaps} (last {fmt_local(st.acl_last_gap, cfg.tz)}): lines rotated "
@@ -299,7 +317,7 @@ class HelpScreen(ModalScreen[None]):
     BINDINGS: ClassVar[list[BindingType]] = [Binding("escape,q,question_mark", "dismiss", "Exit")]
     TEXT = """[b]blocktop keys[/b]
 
-  1 2 3 4 5 6  Domains · Clients · TLDs · Health · New · Lists
+  1 … 7      Domains · Clients · TLDs · Health · New · Lists · Hours
   t          Blocklist tag on each domain (flat list, g)
   r          Pull latest blocks now (stays on this view, refreshes when done;
              extra presses are ignored until it finishes)
@@ -309,7 +327,8 @@ class HelpScreen(ModalScreen[None]):
   g          Group by site / flat list of full domains
   Enter      On a site: expand or collapse it. On a domain: drill down
              (drill-down: a copies the allow commands). On a client
-             (2 Clients, CLIENTS=on): its top blocked domains
+             (2 Clients, CLIENTS=on): its week by hour and its top blocked
+             domains. On an hour (7 Hours): what was blocked then
   p          Pause / resume auto-refresh
   e          Export current view (CSV + JSON)
   o          Look up the highlighted site/domain (LOOKUP_URL, default Cisco
@@ -383,6 +402,8 @@ class ClientScreen(ModalScreen[None]):
                     f"{w.title}: {self.reader.client_total(self.client, w.since):,}" for w in wins
                 )
             )
+            yield Static("Blocks by hour:")
+            yield Static(heatmap.strip(self.reader.client_heat(self.client)), id="client-hours")
             ref = next((w for w in wins if w.key == "24h"), wins[0])
             yield Static(f"Top blocked domains, {ref.title} (Enter: drill down):")
             table: DataTable[object] = DataTable(id="client-domains", cursor_type="row")
@@ -399,6 +420,48 @@ class ClientScreen(ModalScreen[None]):
         # Stop here: unhandled, the event bubbles to the app, which opened a second
         # drill-down on top (Esc had to be pressed twice).
         event.stop()
+        kind, _, name = (event.row_key.value or "").partition(":")
+        if kind == "d" and name:
+            self.app.push_screen(DrillScreen(self.reader, name))
+
+
+class HourScreen(ModalScreen[None]):
+    """What was blocked in one hour (Enter on a cell of the Hours view)."""
+
+    BINDINGS: ClassVar[list[BindingType]] = [Binding("escape,q", "dismiss", "Exit")]
+
+    def __init__(self, reader: Reader, cell: heatmap.Cell, substring: str) -> None:
+        super().__init__()
+        self.reader, self.cell, self.substring = reader, cell, substring
+
+    def compose(self) -> ComposeResult:
+        """Total, devices (``CLIENTS=on``) and top domains."""
+        cfg, cell = self.reader.cfg, self.cell
+        with Vertical(id="drill"):
+            title = (
+                f"{fmt_local(cell.start, cfg.tz, '%a %b %d, %H:%M')}"
+                f" to {fmt_local(cell.end, cfg.tz, '%H:%M')}: {cell.count or 0:,} blocks"
+            )
+            yield Static(Text(title, style="bold"), id="hour-title")
+            if self.substring:
+                yield Static(Text(f"filter: {self.substring}", style="cyan"))
+            if cfg.clients_enabled:
+                found = self.reader.span_top(cell.start, cell.end, "client", self.substring)
+                yield Static(
+                    client_links(cfg, found, self.reader.client_names()), id="hour-clients"
+                )
+            yield Static("Top blocked domains (Enter: drill down):")
+            table: DataTable[object] = DataTable(id="hour-domains", cursor_type="row")
+            table.add_columns("#", "Domain", "Count")
+            rows = self.reader.span_top(cell.start, cell.end, "domain", self.substring)
+            for rank, (domain, n) in enumerate(rows, 1):
+                table.add_row(rank, domain, f"{n:,}", key=f"d:{domain}")
+            yield table
+        yield Footer()
+
+    @on(DataTable.RowSelected, "#hour-domains")
+    def _bt_domain(self, event: DataTable.RowSelected) -> None:
+        event.stop()  # as in ClientScreen
         kind, _, name = (event.row_key.value or "").partition(":")
         if kind == "d" and name:
             self.app.push_screen(DrillScreen(self.reader, name))
@@ -783,14 +846,16 @@ class BlocktopApp(App[None]):
     #tops { grid-size: 4; grid-gutter: 0 1; height: 1fr; }
     .col { border: round $primary; height: 1fr; }
     .col DataTable { height: 1fr; }
-    #health, #clients, #new, #lists { height: 1fr; }
+    #health, #clients, #new, #lists, #hours { height: 1fr; }
+    #hours-table { height: 1fr; }
     #lists-table, #lm-table { height: 1fr; }
     #lm-table { display: none; }
     #new-table { height: 1fr; }
     #help-body { max-height: 90%; }
     #drill, #help-body { width: 90; height: auto; border: thick $accent; padding: 1 2;
                          background: $surface; }
-    DrillScreen, HelpScreen { align: center middle; }
+    DrillScreen, HelpScreen, ClientScreen, HourScreen { align: center middle; }
+    #hour-domains { max-height: 22; }
     #drill-spark { height: 3; }
     #live-table { height: 1fr; }
     /* │ between footer commands, like the view bar; ^p palette already draws its own. */
@@ -826,9 +891,9 @@ class BlocktopApp(App[None]):
         Binding("4", "view('health')", "Health", show=False),
         Binding("5", "view('new')", "New", show=False),
         Binding("6", "view('lists')", "Lists", show=False),
+        Binding("7", "view('hours')", "Hours", show=False),
         Binding("t", "tags", "List tags", show=False),
         Binding("o", "lookup_row", "Look up domain"),
-        Binding("tab", "next_view", "Next view", show=False),
         Binding("escape", "clear_filter", "Clear", show=False),
         # Blocklist management (LIST_MANAGE=on, Lists view). Only the ones that apply now are
         # enabled and shown: see check_action.
@@ -882,6 +947,7 @@ class BlocktopApp(App[None]):
         self.paused = False
         self.filter = ""
         self._bt_rows: dict[str, list[tuple[str, int]]] = {}
+        self._bt_heat: tuple[object, ...] = ()  # what the Hours table was drawn from
         self._bt_pull_base: tuple[int | None, int | None] = (None, None)
         self._bt_pull_deadline = 0
         self._bt_pull_timer: Timer | None = None
@@ -929,6 +995,9 @@ class BlocktopApp(App[None]):
                 yield Static(id="lists-summary")
                 yield DataTable(id="lists-table", cursor_type="row", zebra_stripes=True)
                 yield DataTable(id="lm-table", cursor_type="row", zebra_stripes=True)
+            with Vertical(id="hours"):
+                yield Static(id="hours-summary")
+                yield DataTable(id="hours-table", cursor_type="cell", cell_padding=0)
         yield ToggleFooter()
 
     def on_mount(self) -> None:
@@ -1009,9 +1078,11 @@ class BlocktopApp(App[None]):
             self._bt_refresh_new()
         elif self.view == "lists":
             self._bt_refresh_lists()
+        elif self.view == "hours":
+            self._bt_refresh_hours()
 
     def _bt_key_color(self) -> str:
-        """The footer's key colour (theme-dependent), so `1`…`6` match `r`, `q` …."""
+        """The footer's key colour (theme-dependent), so `1`…`7` match `r`, `q` …."""
         try:
             return self.get_css_variables().get("footer-key-foreground", "") or "#FFA62B"
         except Exception:  # cosmetic only: never break the header
@@ -1362,6 +1433,80 @@ class BlocktopApp(App[None]):
             with contextlib.suppress(Exception):  # row gone: cursor stays where it was
                 table.move_cursor(row=table.get_row_index(cursor_key))
 
+    def _bt_refresh_hours(self) -> None:
+        """Hours view: a row per day, a column per hour, the brighter the more blocks."""
+        days = self.reader.heat(self.filter)
+        numbers = (self._bt_width or self.size.width or 160) >= HEAT_NUMBERS_WIDTH
+        self._bt_rows = {
+            f"{day.day}": [
+                (f"{hour:02}:00", cell.count)
+                for hour, cell in enumerate(day.cells)
+                if cell and cell.count is not None
+            ]
+            for day in days
+        }
+        drawn = (numbers, days)
+        if self._bt_heat == drawn:
+            return  # nothing new: leave the cursor and the scroll position alone
+        self._bt_heat = drawn
+        average, top = heatmap.averages(days, self.reader.now()), heatmap.scale(days)
+        self.query_one("#hours-summary", Static).update(self._bt_hours_summary(average))
+        table = self.query_one("#hours-table", DataTable)
+        cursor = table.cursor_coordinate
+        table.clear(columns=True)
+        table.add_column("", width=11)
+        for hour in range(heatmap.HOURS):
+            narrow = f"{hour:02}" if hour % 2 == 0 else ""  # all of them would run together
+            table.add_column(f"{hour:>4}" if numbers else narrow, width=5 if numbers else 2)
+        table.add_column(Text("Total", justify="right"), width=10)
+        rows: list[tuple[str, str, list[float | None], str]] = [
+            ("average", "a:", average, f"{sum(n or 0 for n in average):,.0f}")
+        ]
+        rows += [
+            (
+                f"{day.day:%a %b %d}",
+                f"h:{day.day}",
+                [cell.count if cell else None for cell in day.cells],
+                f"{day.total:,}",
+            )
+            for day in days
+        ]
+        for label, key, counts, total in rows:
+            shades = [heatmap.cell_text(n, top, numbers=numbers) for n in counts]
+            table.add_row(Text(label), *shades, Text(total, justify="right"), key=key)
+        table.move_cursor(row=min(cursor.row, len(rows) - 1), column=cursor.column)
+
+    @staticmethod
+    def _bt_hours_summary(average: list[float | None]) -> Text:
+        t = Text()
+        t.append(" Blocks by hour ", style="bold reverse")
+        known = [(n, hour) for hour, n in enumerate(average) if n is not None]
+        if known:
+            (most, busy), (least, quiet) = max(known), min(known)
+            t.append(f"  busiest: {busy:02}:00 (average {most:,.0f})")
+            t.append(f"  │ quietest: {quiet:02}:00 ({least:,.0f})")
+        t.append("  │ ")
+        for shade in range(1, heatmap.LEVELS + 1):
+            t.append(heatmap.GLYPHS[shade] * 2, style=heatmap.COLORS[shade])
+        t.append(" few to many   · no data   ", style="dim")
+        t.append("Enter", style="bold")
+        t.append(" what was blocked in that hour", style="dim")
+        return t
+
+    @on(DataTable.CellSelected, "#hours-table")
+    def _bt_hour(self, event: DataTable.CellSelected) -> None:
+        """Open the hour under the cursor."""
+        kind, _, day_s = (event.cell_key.row_key.value or "").partition(":")
+        hour = event.coordinate.column - 1
+        if kind != "h" or not 0 <= hour < heatmap.HOURS:
+            return
+        day = next((d for d in self.reader.heat(self.filter) if str(d.day) == day_s), None)
+        cell = day.cells[hour] if day else None
+        if cell is None or cell.count is None:
+            self.notify("no data for that hour")
+            return
+        self.push_screen(HourScreen(self.reader, cell, self.filter))
+
     # ------------------------------------------------------------- actions
 
     def action_view(self, view: str) -> None:
@@ -1374,20 +1519,18 @@ class BlocktopApp(App[None]):
             "health": "health",
             "new": "new",
             "lists": "lists",
+            "hours": "hours",
         }
         self.query_one("#switch", ContentSwitcher).current = target[view]
         if view == "new":
             self.query_one("#new-table", DataTable).focus()
         elif view == "lists":
             self.query_one("#lists-table", DataTable).focus()
+        elif view == "hours":
+            self.query_one("#hours-table", DataTable).focus()
         elif target[view] == "tops":
             self.query_one("#tops DataTable", DataTable).focus()
         self.refresh_data()
-
-    def action_next_view(self) -> None:
-        """Cycle views."""
-        keys = list(VIEWS)
-        self.action_view(keys[(keys.index(self.view) + 1) % len(keys)])
 
     def action_pull_now(self) -> None:
         """Request a pull and stay on the current view; refresh when the daemon finishes it.
@@ -1881,12 +2024,13 @@ class BlocktopApp(App[None]):
         """Write the current view to CSV and JSON under the exports dir (rate-limited)."""
         if not self._bt_export_cooldown.ready():
             return
-        allowed = {"domains", "tlds", "new", "lists"} | (
+        allowed = {"domains", "tlds", "new", "lists", "hours"} | (
             {"clients"} if self.cfg.clients_enabled else set()
         )
         if self.view not in allowed:
             self.notify(
-                "export works in Domains, Clients, TLDs, New and Lists views", severity="warning"
+                "export works in every view but Health (Clients: with CLIENTS=on)",
+                severity="warning",
             )
             return
         out_dir = self.cfg.export_dir

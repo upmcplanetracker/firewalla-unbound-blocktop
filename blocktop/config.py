@@ -41,6 +41,7 @@ _SAFE_LOOKUP = re.compile(
     r"https?://[A-Za-z0-9.:\[\]-]+(/[A-Za-z0-9._~/?=&%+:,-]*)?\{domain\}[A-Za-z0-9._~/?=&%+:,-]*"
 )
 _WEB_NAME = re.compile(r"(\*\.)?[a-z0-9_-]+(\.[a-z0-9_-]+)*")
+_LIST_NAME = re.compile(r"[a-z0-9._-]{1,64}")
 _SAFE_TOKEN = re.compile(r"[A-Za-z0-9._~+/=-]{0,512}")
 # Accepted spellings for every on/off setting (case-insensitive). The same "off" words also
 # turn off LOOKUP_URL and the "0 = off" numbers (HEARTBEAT_MINUTES, DEDUP_SECONDS).
@@ -108,6 +109,9 @@ class Config:
     notify_stale_hours: int
     notify_cooldown_hours: int
     notify_lists: bool
+    notify_clients: bool
+    notify_client_min: int
+    notify_client_lists: tuple[str, ...]  # lower case, as shown in the Lists view or file names
     # Storage
     log_dir: Path
     db_path: Path
@@ -389,6 +393,17 @@ def _client_networks(
     return tuple(nets)
 
 
+def _list_names(env: _Env) -> tuple[str, ...]:
+    """``NOTIFY_CLIENT_LISTS``: names of blocklists, comma separated."""
+    raw = env.str_("NOTIFY_CLIENT_LISTS", "")
+    names = tuple(n.strip().lower() for n in raw.split(",") if n.strip())
+    if not all(_LIST_NAME.fullmatch(n) for n in names):
+        env.errors.append(
+            "NOTIFY_CLIENT_LISTS: names separated by commas, as shown in the Lists view"
+        )
+    return names
+
+
 def _allowed_hosts(env: _Env) -> tuple[str, ...]:
     """``WEB_ALLOWED_HOSTS``: extra names the web UI may be opened by, comma separated.
 
@@ -476,6 +491,9 @@ def load(env: Mapping[str, str] | None = None, *, require_ssh: bool = True) -> C
         notify_stale_hours=e.int_("NOTIFY_STALE_HOURS", 3, 1, 168),
         notify_cooldown_hours=e.int_("NOTIFY_COOLDOWN_HOURS", 6, 1, 168),
         notify_lists=e.bool_("NOTIFY_LISTS", True),
+        notify_clients=e.bool_("NOTIFY_CLIENTS", False),
+        notify_client_min=e.int_("NOTIFY_CLIENT_MIN", 300, 10, 1_000_000),
+        notify_client_lists=_list_names(e),
         log_dir=Path(e.str_("LOG_DIR", "/data/logs")),
         db_path=Path(e.str_("DB_PATH", "/data/db/blocktop.db")),
         days_keep_data=e.int_("DAYS_KEEP_DATA", 30, 1, 365),
@@ -517,6 +535,8 @@ def load(env: Mapping[str, str] | None = None, *, require_ssh: bool = True) -> C
         run_dir=Path(e.str_("RUN_DIR", "/tmp/blocktop")),  # noqa: S108 - tmpfs in container
         settings=tuple((k, v, src) for k, (v, src) in e.seen.items()),
     )
+    if cfg.notify_clients and not cfg.clients_enabled:
+        e.errors.append("NOTIFY_CLIENTS: needs CLIENTS=on")
     if e.errors:
         raise ConfigError("invalid configuration:\n  - " + "\n  - ".join(e.errors))
     return cfg
