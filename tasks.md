@@ -10,37 +10,37 @@ Done: v1 (§12/§14), v1.1 (§15), v1.2 (§16). Current: plan.md §18. Branch: `
 - [x] UI: `6 Lists`, drill lists, `t` tags, Health; API; export
 - [x] tests + ruff/mypy; benchmark
 - [x] docs: README, BLOCKLISTS.md, CONFIG, FIREWALLA, ARCHITECTURE, SECURITY, .env.example
-- [ ] PR → `main`
-- [ ] §17 RPZ: needs real `rpz: applied` sample lines
+- [x] PR → `main`
+- [x] §17 RPZ: dropped (no advantage over `local-zone` lists)
 
 ## §19 wrap long names
 - [x] `wrap()` + row heights in Domains/TLDs/New
 - [x] help text, tests, ruff/mypy
-- [ ] PR → `main`
+- [x] PR → `main`
 
 ## §20 narrow screens (v1.1.4)
 - [x] hide bar below 90 columns, test, version bump
-- [ ] PR → `main`
+- [x] PR → `main`
 
 ## §21 heartbeat
 - [x] config, daemon, docs, tests
-- [ ] PR → `main`
+- [x] PR → `main`
 
 ## §22 first paint
 - [x] explicit column widths, test
 
 ## §23 live follow
 - [x] follow on open, no stacked screens, test, docs
-- [ ] PR → `main`
+- [x] PR → `main`
 
 ## §24 release gate
 - [x] `APT_REFRESH` cache bust, Trivy v0.77.0
-- [ ] PR → `main`
-- [ ] tag release; Trivy gate passes
+- [x] PR → `main`
+- [x] tag release; Trivy gate passes
 
 ## §25 no lookup on TLDs
 - [x] `t:` row key, warning, help + CONFIG.md, test
-- [ ] PR → `main`
+- [x] PR → `main`
 
 ## §26 client attribution (dnsmasq ACL log)
 - [x] plan (§26)
@@ -54,32 +54,32 @@ Done: v1 (§12/§14), v1.1 (§15), v1.2 (§16). Current: plan.md §18. Branch: `
 - [x] tests (fake MACs, doc-range IPs) + ruff/mypy
 - [x] docs: CONFIG, FIREWALLA, ARCHITECTURE, README, SECURITY, .env.example
 - [ ] manual check on box (LAN + WireGuard client)
-- [ ] PR → `main`
+- [x] PR → `main`
 - [x] later: automatic names from Firewalla → §28
 
 ## §27 on/off words
 - [x] `TRUE_WORDS`/`FALSE_WORDS`, `int_(zero_is_off=)`, `LOOKUP_URL`, tests, CONFIG.md
-- [ ] PR → `main`
+- [x] PR → `main`
 
 ## §28 Firewalla device names
 - [x] remote `firewalla_names` (read-only), refresh with every ACL read, schema v5
 - [x] name order, cleaning, `.lan` suffix; UI wrap, client screen, clickable drill names; Health; API
 - [x] tests (fake redis-cli) + ruff/mypy, docs
-- [ ] PR → `main`
+- [x] PR → `main`
 
 ## §29 Esc on drill-downs
 - [x] stop `RowSelected` bubbling (double drill-down), footer `esc Exit`, test, CONFIG.md
-- [ ] PR → `main`
+- [x] PR → `main`
 
 ## §30 Docker Hub login (CI)
 - [x] optional `docker/login-action` before QEMU/Buildx, actionlint
-- [ ] secrets `DOCKERHUB_USERNAME`, `DOCKERHUB_TOKEN` (Eric)
-- [ ] PR → `main`
+- [x] Docker Hub: dropped, images are on GHCR only
+- [x] PR → `main`
 
 ## §31 narrow header + wording
 - [x] header/live header wrap only between `│` items (`join_parts`, width-aware), tests
 - [x] New view: "until there are more"
-- [ ] PR → `main`
+- [x] PR → `main`
 
 ## §32 boundary hardening (v1.2.4)
 - [x] audit: SSH/remote files, network replies, timestamps, ENV, restarts
@@ -110,7 +110,7 @@ Done: v1 (§12/§14), v1.1 (§15), v1.2 (§16). Current: plan.md §18. Branch: `
 ## §35 filter `esc Back`, palette shortcuts (v1.2.7)
 - [x] `FilterInput` with visible `escape` binding, test, CONFIG.md
 - [x] `esc Back` while maximized; `^k` keys panel; `^f` maximize; palette without Screenshot/Quit
-- [ ] PR → `main`
+- [x] PR → `main`
 
 ## §36 manage blocklists from the Lists view (v2.0.0)
 - [x] plan (§36), PR #45
@@ -124,7 +124,7 @@ Done: v1 (§12/§14), v1.1 (§15), v1.2 (§16). Current: plan.md §18. Branch: `
 - [ ] verify on the box (§36.8): `sudo -n` works, one real update from the UI
 - [ ] sync markdown with firewalla-huge-blocklists (its `docs/CONFIGURATION.md` "Machine-readable interface")
 - [x] P4: schedule modal, apply-allow from drill-down, dry-run preview (branch `feat/p4-schedule-allow-diff`)
-- [ ] PR → `main`
+- [x] PR → `main`
 
 ## §37 boundary hardening, round 2 (both repos)
 - [x] audit + plan (§37)
@@ -185,21 +185,21 @@ Done: v1 (§12/§14), v1.1 (§15), v1.2 (§16). Current: plan.md §18. Branch: `
 - [x] manage: `--env`, active line wins, locked database; list index flag; `acl_done`
 - [x] script 3.2.8: missing env, output file check, HUP, crontab matching, dnsmasq, allowed parent
 - [x] tests, ruff/mypy, docs
-- [ ] PRs → `main`
+- [x] PRs → `main`
 
 ## §43 security review
 - [x] websocket origin check, reproduction, tests
 - [x] `NOTIFY_URL` path masked
 - [x] actions pinned by commit; made-up MAC in the examples
 - [x] docs, CHANGELOG.md, version
-- [ ] PR → `main`
+- [x] PR → `main`
 
 ## §44 zombie processes
 - [x] find out which kind, reproduction with a real sshd
 - [x] `tini` as PID 1; `wait()` after the kill at shutdown
 - [x] regression test, control, image test in CI and before a release
 - [x] docs, CHANGELOG.md, version
-- [ ] PR → `main`
+- [x] PR → `main`
 
 ## §45 DNS rebinding
 - [x] host check, `WEB_ALLOWED_HOSTS`, tests, docs, version
@@ -210,4 +210,9 @@ Done: v1 (§12/§14), v1.1 (§15), v1.2 (§16). Current: plan.md §18. Branch: `
 - [x] sessions: limit, self-refreshing notice, tests, run with a real web server
 - [x] docs, CHANGELOG.md, version
 - [x] script 3.3.0: `--uninstall`, alerts from cron, tests, docs
-- [ ] PRs → `main`
+- [x] PRs → `main`
+
+## §47 audit
+- [x] `.env.example`: no comments behind values, test that every line of it loads
+- [x] docs: ACL log rotation interval, Dockerfile header
+- [ ] PR → `main`

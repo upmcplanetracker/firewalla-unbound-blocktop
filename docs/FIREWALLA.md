@@ -124,7 +124,7 @@ F=/home/pi/.firewalla/config/unbound_local/00-blocktop-allow.conf; L='    local-
 ## Firewalla quirks blocktop handles
 
 - **Every block is logged twice.** dnsmasq forwards each query to Unbound twice, giving two lines with different source ports in the same second. `DEDUP_SECONDS=1` counts them once.
-- **Unbound's client is always `127.0.0.1`.** Unbound only sees dnsmasq. With `CLIENTS=on`, blocktop reads the real device (MAC, IP) from Firewalla's dnsmasq ACL log, `/alog/dnsmasq-acl.log`, read-only. Its `ts=` is the same epoch second as the Unbound line. Firewalla rotates it about every 10 minutes by copying it to `.1` and emptying it in place, so it is read every `CLIENT_PULL_MINUTES` and before every pull, and the unread rest of a rotated file is read from `.1`. See [Clients](CONFIG.md#clients).
+- **Unbound's client is always `127.0.0.1`.** Unbound only sees dnsmasq. With `CLIENTS=on`, blocktop reads the real device (MAC, IP) from Firewalla's dnsmasq ACL log, `/alog/dnsmasq-acl.log`, read-only. Its `ts=` is the same epoch second as the Unbound line. Firewalla rotates it by size (about 270 KB, every 15 to 30 minutes normally) by copying it to `.1` and emptying it in place, so it is read every `CLIENT_PULL_MINUTES` and before every pull, and the unread rest of a rotated file is read from `.1`. See [Clients](CONFIG.md#clients).
 - **VLANs look the same to Unbound.** Every network's dnsmasq forwards to the same Unbound, so blocks from all VLANs (and the main LAN) arrive as `127.0.0.1`. With `CLIENTS=on`, `CLIENT_NETWORKS` labels each device by subnet instead.
 - **The bundled `unbound-control` needs `LD_LIBRARY_PATH`** to find its own `libhiredis`.
 - **Firewalla can restart Unbound on its own.** That's harmless: Unbound appends to the same file.

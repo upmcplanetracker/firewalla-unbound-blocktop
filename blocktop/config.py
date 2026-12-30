@@ -181,6 +181,11 @@ class Config:
         return self.db_path.parent / "exports"
 
 
+def _hint(value: str) -> str:
+    """Name the usual reason for a bad value from an env file: Podman keeps ``# comments``."""
+    return " (the comment after it counts as part of the value)" if " #" in value else ""
+
+
 class _Env:
     """Reads raw values, honouring ``*_FILE`` indirection, and collects errors."""
 
@@ -249,7 +254,7 @@ class _Env:
         try:
             parsed = int(value)
         except ValueError:
-            self.errors.append(f"{name}: must be an integer")
+            self.errors.append(f"{name}: must be an integer{_hint(value)}")
             return default
         if not lo <= parsed <= hi:
             self.errors.append(f"{name}: must be between {lo} and {hi}")
@@ -264,7 +269,7 @@ class _Env:
         try:
             parsed = float(value)
         except ValueError:
-            self.errors.append(f"{name}: must be a number")
+            self.errors.append(f"{name}: must be a number{_hint(value)}")
             return default
         if not lo <= parsed <= hi:
             self.errors.append(f"{name}: must be between {lo} and {hi}")
@@ -281,7 +286,7 @@ class _Env:
             return True
         if lowered in FALSE_WORDS:
             return False
-        self.errors.append(f"{name}: {_BOOL_HINT}")
+        self.errors.append(f"{name}: {_BOOL_HINT}{_hint(value)}")
         return default
 
     def readable_file(self, name: str, default: str | None = None) -> Path:
@@ -302,7 +307,7 @@ def _parse_bind(env: _Env) -> tuple[str, tuple[str, ...], int]:
     bind = env.str_("WEB_BIND", DEFAULT_WEB_BIND)
     host, sep, port_s = bind.rpartition(":")
     host = host.strip("[]")
-    if not sep or not host or not port_s.isdigit() or not 1 <= int(port_s) <= 65535:
+    if not sep or not host or not port_s.isdecimal() or not 1 <= int(port_s) <= 65535:
         env.errors.append("WEB_BIND: must be host:port")
         return bind, ("127.0.0.1", "::1"), 8080
     if host in {"*", "dual"}:
