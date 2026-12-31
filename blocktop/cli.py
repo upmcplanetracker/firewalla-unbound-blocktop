@@ -9,6 +9,9 @@
 ``blocktop forget-clients`` delete every stored client (MACs, IPs, per-device counts)
 ``blocktop reimport``     add blocks the raw log mirrors have but the database lacks
                           (``--dry-run``: only say how many)
+
+With several Firewallas (``FW2_HOST`` ...), ``--fw N`` picks one for the TUI, ``daemon``,
+``forget-clients`` and ``reimport``. Without it the TUI starts on the first and the others do all.
 """
 
 from __future__ import annotations
@@ -75,9 +78,13 @@ class _ZoneFormatter(logging.Formatter):
         return datetime.fromtimestamp(record.created, self.tz).isoformat(timespec="seconds")
 
 
-def _logging(level: str, tz: ZoneInfo) -> None:
+def _logging(level: str, tz: ZoneInfo, firewalla: str = "") -> None:
+    """Log to stderr; ``firewalla`` marks the lines of one daemon among several."""
     handler = logging.StreamHandler(sys.stderr)
-    handler.setFormatter(_ZoneFormatter("%(asctime)s %(levelname)s %(name)s: %(message)s", tz))
+    mark = f"[{firewalla}] " if firewalla else ""
+    handler.setFormatter(
+        _ZoneFormatter(f"%(asctime)s %(levelname)s {mark}%(name)s: %(message)s", tz)
+    )
     logging.basicConfig(level=level, handlers=[handler])
 
 
@@ -95,33 +102,57 @@ def _load(require_ssh: bool) -> config.Config:
     return cfg
 
 
+def _pick(cfg: config.Config, number: int | None) -> tuple[config.Config, ...]:
+    """The Firewalla ``--fw`` names, or all of them without it."""
+    found = tuple(c for c in cfg.firewallas if number in (None, c.fw_number))
+    if not found:
+        known = ", ".join(f"{c.fw_number} ({c.fw_name})" for c in cfg.firewallas)
+        print(f"blocktop: no Firewalla {number}. Configured: {known}", file=sys.stderr)
+        raise SystemExit(2)
+    return found
+
+
 def _healthcheck() -> int:
-    cfg = _load(require_ssh=False)
-    try:
-        age = time.time() - cfg.health_path.stat().st_mtime
-    except FileNotFoundError:
-        print("unhealthy: no heartbeat", file=sys.stderr)
-        return 1
-    # In the future: written before the clock was set back. A running daemon rewrites it
-    # within seconds; a stuck one stayed "healthy" until that time came round again.
-    if abs(age) > HEALTH_MAX_AGE:
-        print(f"unhealthy: heartbeat {age:.0f}s old", file=sys.stderr)
-        return 1
+    """Unhealthy as soon as the daemon of one Firewalla is."""
+    for cfg in _load(require_ssh=False).firewallas:
+        which = f" ({cfg.fw_name})" if cfg.several else ""
+        try:
+            age = time.time() - cfg.health_path.stat().st_mtime
+        except FileNotFoundError:
+            print(f"unhealthy: no heartbeat{which}", file=sys.stderr)
+            return 1
+        # In the future: written before the clock was set back. A running daemon rewrites it
+        # within seconds; a stuck one stayed "healthy" until that time came round again.
+        if abs(age) > HEALTH_MAX_AGE:
+            print(f"unhealthy: heartbeat {age:.0f}s old{which}", file=sys.stderr)
+            return 1
     return 0
 
 
-def _supervise() -> int:
-    """Run the daemon (and web UI) as children; restart on crash; stop them on SIGTERM."""
+def _commands_for(cfg: config.Config, web: bool) -> dict[str, list[str]]:
+    """Child processes of the supervisor: a daemon per Firewalla, and the web UI."""
+    run = [sys.executable, "-m", "blocktop"]
+    commands = {"daemon": [*run, "daemon"]}
+    if cfg.several:
+        commands = {
+            f"daemon {c.fw_number} ({c.fw_name})": [*run, "daemon", "--fw", str(c.fw_number)]
+            for c in cfg.firewallas
+        }
+    if web:
+        commands["web"] = [*run, "web"]
+    return commands
+
+
+def _supervise(*, web: bool = True) -> int:
+    """Run the daemons (and web UI) as children; restart on crash; stop them on SIGTERM."""
     cfg = _load(require_ssh=True)
     _logging(cfg.log_level, cfg.tz)
     log = logging.getLogger("blocktop.supervise")
-    if startup.report(cfg, log) is not None:
+    if web and startup.report(cfg, log) is not None:
         return 2
     stop = threading.Event()
     children: dict[str, subprocess.Popen[bytes]] = {}
-    commands = {"daemon": [sys.executable, "-m", "blocktop", "daemon"]}
-    if cfg.web_enabled:
-        commands["web"] = [sys.executable, "-m", "blocktop", "web"]
+    commands = _commands_for(cfg, web and cfg.web_enabled)
 
     def _term(signum: int, _frame: object) -> None:
         log.info("signal %d: shutting down", signum)
@@ -158,11 +189,12 @@ def _supervise() -> int:
     return 0
 
 
-def _ui() -> int:
+def _ui(number: int | None = None) -> int:
     cfg = _load(require_ssh=False)
+    start = _pick(cfg, number)[0].fw_number
     from blocktop.ui.app import run  # noqa: PLC0415 - keep daemon free of textual
 
-    run(cfg)
+    run(cfg, start=start)
     return 0
 
 
@@ -175,9 +207,13 @@ def _ui_web() -> int:
     return 0
 
 
-def _daemon() -> int:
-    cfg = _load(require_ssh=True)
-    _logging(cfg.log_level, cfg.tz)
+def _daemon(number: int | None = None) -> int:
+    """The daemon of one Firewalla; with several and no ``--fw``, one process for each."""
+    first = _load(require_ssh=True)
+    if first.several and number is None:
+        return _supervise(web=False)
+    cfg = _pick(first, number)[0]
+    _logging(cfg.log_level, cfg.tz, cfg.fw_name if cfg.several else "")
     from blocktop.daemon import main as daemon_main  # noqa: PLC0415
 
     return daemon_main(cfg)
@@ -293,18 +329,28 @@ def _web() -> int:
 
 
 def _check_config() -> int:
-    _load(require_ssh=True)
+    cfg = _load(require_ssh=True)
     print("configuration OK")
+    if cfg.several:
+        for c in cfg.firewallas:
+            print(f"  {c.fw_number}  {c.fw_name} ({c.fw_host})")
     return 0
 
 
-def _forget_clients() -> int:
-    cfg = _load(require_ssh=False)
+def _forget_clients(number: int | None = None) -> int:
+    for cfg in _pick(_load(require_ssh=False), number):
+        if cfg.several:
+            print(f"{cfg.fw_name}:")
+        _forget_clients_of(cfg)
+    return 0
+
+
+def _forget_clients_of(cfg: config.Config) -> None:
     from blocktop import store  # noqa: PLC0415
 
     if not cfg.db_path.exists():
         print("no database yet: nothing to forget")
-        return 0
+        return
     conn = store.connect_rw(cfg.db_path)
     try:
         done = store.forget_clients(conn)
@@ -316,12 +362,20 @@ def _forget_clients() -> int:
     )
     if cfg.clients_enabled:
         print("CLIENTS is still on: new blocks will get clients again")
-    return 0
 
 
-def _reimport(dry_run: bool = False) -> int:
-    cfg = _load(require_ssh=False)
-    _logging(cfg.log_level, cfg.tz)
+def _reimport(number: int | None = None, *, dry_run: bool = False) -> int:
+    first = _load(require_ssh=False)
+    _logging(first.log_level, first.tz)
+    failed = 0
+    for cfg in _pick(first, number):
+        if cfg.several:
+            print(f"{cfg.fw_name}:", flush=True)
+        failed |= _reimport_one(cfg, dry_run)
+    return failed
+
+
+def _reimport_one(cfg: config.Config, dry_run: bool) -> int:
     from blocktop import reimport, store  # noqa: PLC0415
 
     if not cfg.db_path.exists():
@@ -354,14 +408,17 @@ def _reimport(dry_run: bool = False) -> int:
 
 
 _COMMANDS = {
-    "ui": _ui,
-    "tui": _ui,
     "ui-web": _ui_web,
-    "daemon": _daemon,
     "supervise": _supervise,
     "web": _web,
     "healthcheck": _healthcheck,
     "check-config": _check_config,
+}
+# These take ``--fw N``.
+_PER_FIREWALLA = {
+    "ui": _ui,
+    "tui": _ui,
+    "daemon": _daemon,
     "forget-clients": _forget_clients,
     "reimport": _reimport,
 }
@@ -369,14 +426,25 @@ _COMMANDS = {
 
 def main(argv: list[str] | None = None) -> int:
     """Dispatch a subcommand (default: ``ui``)."""
-    args = sys.argv[1:] if argv is None else argv
-    if args == ["reimport", "--dry-run"]:
-        return _reimport(dry_run=True)
-    if args[:1] == ["reimport"] and len(args) > 1:  # a mistyped --dry-run must not write
-        print("usage: blocktop reimport [--dry-run]", file=sys.stderr)
+    args = list(sys.argv[1:] if argv is None else argv)
+    number = None
+    if "--fw" in args:
+        at = args.index("--fw")
+        value = args[at + 1] if at + 1 < len(args) else ""
+        if not (value.isascii() and value.isdecimal()):
+            print("usage: --fw N (the number in FW2_HOST; 1 is FW_HOST)", file=sys.stderr)
+            return 2
+        number = int(value)
+        del args[at : at + 2]
+    name = args[0] if args else "ui"
+    if name == "reimport" and args[1:] == ["--dry-run"]:
+        return _reimport(number, dry_run=True)
+    if name == "reimport" and len(args) > 1:  # a mistyped --dry-run must not write
+        print("usage: blocktop reimport [--dry-run] [--fw N]", file=sys.stderr)
         return 2
-    handler = _COMMANDS.get(args[0] if args else "ui")
-    if handler is None:
+    if name in _PER_FIREWALLA:
+        return _PER_FIREWALLA[name](number)
+    if name not in _COMMANDS or number is not None:
         print(__doc__, file=sys.stderr)
         return 2
-    return handler()
+    return _COMMANDS[name]()

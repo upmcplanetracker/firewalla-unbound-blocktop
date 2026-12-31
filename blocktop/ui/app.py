@@ -272,17 +272,38 @@ def join_parts(parts: list[Text], width: int | None = None, sep: str = SEP) -> T
     return out
 
 
-def header_text(reader: Reader, width: int | None = None, *, paused: bool = False) -> Text:
+FAILED = frozenset({"failed", "breaker-open", "disk-low"})
+
+
+def other_warnings(others: Iterable[Reader]) -> list[Text]:
+    """Header items for the Firewallas not on screen: only what is wrong with them."""
+    out = []
+    for reader in others:
+        st = reader.status()
+        if st.stale or st.status in FAILED:
+            what = st.status if st.status in FAILED else "STALE"
+            out.append(Text(f"⚠ {reader.cfg.fw_name}: {what}", style="bold red"))
+    return out
+
+
+def header_text(
+    reader: Reader,
+    width: int | None = None,
+    *,
+    paused: bool = False,
+    others: Iterable[Reader] = (),
+) -> Text:
     """Status header; wraps between ``│`` items when ``width`` is too narrow for one line.
 
     ``paused``: a ``⏸ PAUSED`` badge right after the name, where it can't be missed.
+    ``others``: the Firewallas not on screen, named only if something is wrong with them.
     """
     cfg, st, now = reader.cfg, reader.status(), reader.now()
     name = Text(" blocktop ", style="bold reverse")
     name.append(f"  {cfg.fw_name} ({cfg.fw_host})", style="bold")
     pull = Text("last pull: ")
     if st.last_success:
-        ok = st.status not in {"failed", "breaker-open", "disk-low"}
+        ok = st.status not in FAILED
         pull.append(f"{fmt_local(st.last_success, cfg.tz)} ({ago(st.last_success, now)}) ")
         pull.append("✔" if ok else "✘", style="green" if ok else "red")
     else:
@@ -299,12 +320,13 @@ def header_text(reader: Reader, width: int | None = None, *, paused: bool = Fals
     ]
     if st.stale:
         parts.append(Text("⚠ STALE", style="bold red"))
+    parts += other_warnings(others)
     if cfg.list_manage and (job := reader.active_job("update")) is not None:
         phase = reader.job_phase(job.id)
         label = PHASE_LABELS.get(phase, phase) or "queued"
         parts.append(Text(f"⟳ list update: {label}", style="bold cyan"))
     t = join_parts(parts, width)
-    if st.status in {"failed", "breaker-open", "disk-low"} and st.last_error:
+    if st.status in FAILED and st.last_error:
         t.append(f"\n {st.last_error[:160]}", style="red")
     if st.rotation and st.rotation != "ok":
         t.append(f"\n rotation: {st.rotation}", style="yellow")
@@ -329,6 +351,7 @@ class HelpScreen(ModalScreen[None]):
              (drill-down: a copies the allow commands). On a client
              (2 Clients, CLIENTS=on): its week by hour and its top blocked
              domains. On an hour (7 Hours): what was blocked then
+  w          Next Firewalla (with several, FW2_HOST)
   p          Pause / resume auto-refresh
   e          Export current view (CSV + JSON)
   o          Look up the highlighted site/domain (LOOKUP_URL, default Cisco
@@ -656,7 +679,7 @@ class LiveScreen(Screen[None]):
             parts.append(Text(f"FOLLOW ({self.following_until - now}s left)", style="bold green"))
         if st.status in {"pulling", "retrying"}:
             parts.append(Text("pulling…", style="yellow"))
-        elif st.status in {"failed", "breaker-open", "disk-low"}:
+        elif st.status in FAILED:
             parts.append(Text(f"pull failed: {st.last_error or st.status}", style="bold red"))
         elif not rows:
             parts.append(Text("no blocks in window (log is current)", style="green"))
@@ -881,6 +904,7 @@ class BlocktopApp(App[None]):
         Binding("L", "live", "Live blocks"),
         Binding("slash", "filter", "Filter"),
         Binding("p", "pause", "Pause refresh"),
+        Binding("w", "next_firewalla", "Next Firewalla"),  # only with several: check_action
         Binding("x", "expand", "Expand all sites"),
         Binding("g", "group", "Group by site"),
         Binding("e", "export", "Export view"),
@@ -934,14 +958,17 @@ class BlocktopApp(App[None]):
         if keys:
             self.set_timer(KEY_FLASH_SECONDS, lambda: [k.remove_class("-pressed") for k in keys])
 
-    def __init__(self, cfg: Config, surface: str = "tui") -> None:
+    def __init__(self, cfg: Config, surface: str = "tui", start: int = 1) -> None:
         super().__init__()
-        self.cfg = cfg
+        # A reader per Firewalla; ``cfg`` and ``reader`` are those of the one on screen.
+        self._bt_readers = {c.fw_number: Reader(c) for c in cfg.firewallas}
+        self.reader = self._bt_readers[start]
+        self.cfg = self.reader.cfg
         self.surface = surface  # "tui" or "web": the web UI has no login (see LIST_MANAGE_WEB)
         self.lm_mode = False  # Lists view shows the blocklists.env table with edit keys
-        self._lm_jobs: dict[int, tuple[str, str]] = {}  # queued job id -> (label, op)
+        # queued job (Firewalla number, job id) -> (label, op)
+        self._lm_jobs: dict[tuple[int, int], tuple[str, str]] = {}
         self._lm_timer: Timer | None = None
-        self.reader = Reader(cfg)
         self.view = "domains"
         self._bt_width = 0  # from the last Resize event; ``self.size`` lags behind it
         self.paused = False
@@ -1040,7 +1067,12 @@ class BlocktopApp(App[None]):
         with contextlib.suppress(NoMatches):
             width = self._bt_width or self.size.width or None
             self.query_one("#status", Static).update(
-                header_text(self.reader, width, paused=self.paused)
+                header_text(
+                    self.reader,
+                    width,
+                    paused=self.paused,
+                    others=[r for r in self._bt_readers.values() if r is not self.reader],
+                )
             )
         self._bt_mark_toggle_keys()
 
@@ -1532,6 +1564,21 @@ class BlocktopApp(App[None]):
             self.query_one("#tops DataTable", DataTable).focus()
         self.refresh_data()
 
+    def action_next_firewalla(self) -> None:
+        """Show the next Firewalla in the same view, with the same filter and grouping."""
+        numbers = list(self._bt_readers)
+        at = numbers.index(self.cfg.fw_number)
+        self.reader = self._bt_readers[numbers[(at + 1) % len(numbers)]]
+        self.cfg = self.reader.cfg
+        # These belong to the one just left. A pull requested there goes on without the toast.
+        if self._bt_pull_timer is not None:
+            self._bt_pull_timer.stop()
+            self._bt_pull_timer = None
+        self._bt_pull_cooldown = Cooldown(PULL_KEY_COOLDOWN)
+        self.lm_mode = False
+        self.action_view(self.view)
+        self.refresh_bindings()
+
     def action_pull_now(self) -> None:
         """Request a pull and stay on the current view; refresh when the daemon finishes it.
 
@@ -1623,6 +1670,9 @@ class BlocktopApp(App[None]):
         view (``m`` to enter, the rest inside manage mode)."""
         if action == "restore":
             return self.screen.maximized is not None
+        if action == "next_firewalla":
+            # Not over another screen (Live): it has a reader of its own.
+            return self.cfg.several and self.screen is self.screen_stack[0]
         if action.startswith("lm_"):
             return self._lm_action_enabled(action)
         return not (action == "export" and self.lm_mode and self.view == "lists")  # `e` edits
@@ -1795,7 +1845,7 @@ class BlocktopApp(App[None]):
             self.notify("could not queue the job (database busy or not ready, or already running)",
                         severity="warning")  # fmt: skip
             return None
-        self._lm_jobs[jid] = (detail, op)
+        self._lm_jobs[self.cfg.fw_number, jid] = (detail, op)
         if self._lm_timer is None:
             self._lm_timer = self.set_interval(0.3, self._lm_poll)
         return jid
@@ -1805,11 +1855,13 @@ class BlocktopApp(App[None]):
 
     def _lm_poll(self) -> None:
         """Report finished jobs; stop polling once none are waiting."""
-        for jid, (label, _op) in list(self._lm_jobs.items()):
-            job = self.reader.job(jid)
+        for (number, jid), (detail, _op) in list(self._lm_jobs.items()):
+            reader = self._bt_readers[number]
+            job = reader.job(jid)
             if job is None or job.state in ("queued", "running"):
                 continue
-            del self._lm_jobs[jid]
+            del self._lm_jobs[number, jid]
+            label = detail if reader is self.reader else f"{reader.cfg.fw_name}: {detail}"
             res = json.loads(job.result or "{}")
             if job.state == "failed":
                 self.notify(f"{label}: {res.get('error', 'failed')}", severity="error", timeout=10)
@@ -1959,7 +2011,7 @@ class BlocktopApp(App[None]):
             if jid_or_none is None:
                 return
             jid = jid_or_none
-            del self._lm_jobs[jid]  # the run screen reports it, not a toast
+            del self._lm_jobs[self.cfg.fw_number, jid]  # the run screen reports it, not a toast
         snap = self._lm_snapshot()
         names = [ln.name for ln in snap.lines if ln.kind == "list"]
         typical = self._lm_typical_seconds()
@@ -2059,6 +2111,6 @@ def export_stamp(ts: int, tz: ZoneInfo) -> str:
     return datetime.fromtimestamp(ts, tz).strftime("%Y%m%d-%H%M%S%z")
 
 
-def run(cfg: Config, surface: str = "tui") -> None:
-    """Run the TUI (``surface`` ``"web"`` when served to a browser)."""
-    BlocktopApp(cfg, surface).run()
+def run(cfg: Config, surface: str = "tui", start: int = 1) -> None:
+    """Run the TUI (``surface`` ``"web"`` when served to a browser), showing Firewalla ``start``."""
+    BlocktopApp(cfg, surface, start).run()

@@ -45,7 +45,7 @@ On every pull, after the block log:
 
 Ignored automatically: files with no block zones (`unbound_local.conf`, `unbound_custom.conf`, split-DNS `redirect` files such as `p1-caddy.conf`, `blocktop-logging.conf`, the allow file), `update_dns.sh` temp files (`.x.tmp.PID`, `x.conf.tmp.PID`), and file names with characters other than `A-Z a-z 0-9 . _ -`, starting with `-` or `.`, or longer than 128 characters. update_dns.sh accepts an `OUTPUT_FILE` starting with `-`; blocktop skips it, so don't start one with `-`. A `# List:` name longer than 64 characters is shown as the file name instead.
 
-update_dns.sh replaces files atomically. If a file changes while blocktop copies it, that copy is discarded and retried at the next pull. Zones are streamed into the database in batches, so even multi-million-zone files fit the container's 256 MB memory limit; files over `LIST_MAX_MB` are skipped and reported.
+update_dns.sh replaces files atomically. If a file changes while blocktop copies it, that copy is discarded and retried at the next pull. Zones are streamed into the database in batches, so even multi-million-zone files fit the container's 256 MB memory limit (for one Firewalla); files over `LIST_MAX_MB` are skipped and reported.
 
 ## How a block is attributed
 
@@ -115,6 +115,12 @@ Off by default. With `LIST_MANAGE=on` the Lists view can edit `blocklists.env` a
 **Safety.** `blocklists.env` is changed as a whole file: blocktop writes a candidate beside it, runs the script's `--validate` on it, and only then swaps it in, if the live file is still the one it started from and the candidate arrived complete (its sha256 is checked on the Firewalla, and it is flushed to disk before the swap). If the connection drops after the swap, blocktop re-reads the file to find out whether the edit landed. The old file is kept as `blocklists.env.bak.<epoch>` (newest `LIST_ENV_BACKUPS` kept). Names and URLs reach the Firewalla as file contents on stdin, never in a command line. URLs are shown without their query string (tokens) in the UI, Health and logs. Health lists the last edits, updates, schedule changes and allows.
 
 **Web UI.** The web UI has no login, so the management keys are hidden there unless `LIST_MANAGE_WEB=on`. Turn that on only behind an authenticating proxy.
+
+## Several Firewallas
+
+Install the script on each Firewalla. blocktop then keeps the lists of each apart: the Lists view, the drill-down and every management key are about the one on screen (`w` switches), and nothing is ever changed on two at once. To give two the same lists, copy `blocklists.env` from one to the other and update there.
+
+The settings below that belong to one box can differ, e.g. `FW2_LIST_MANAGE=off` or `FW2_LIST_SCRIPT=/home/pi/lists/update_dns.sh`. See [Several Firewallas](CONFIG.md#several-firewallas).
 
 ## Settings
 

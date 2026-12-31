@@ -1,6 +1,6 @@
 # Firewalla side
 
-blocktop never installs anything on the Firewalla and, by default, never edits its configuration. (Opt-in exception: `LIST_MANAGE=on` edits `blocklists.env` and runs your `update_dns.sh`; see the end of this page.) You make one small change yourself; after that, everything runs from the blocktop host over SSH.
+blocktop never installs anything on the Firewalla and, by default, never edits its configuration. (Opt-in exception: `LIST_MANAGE=on` edits `blocklists.env` and runs your `update_dns.sh`; see the end of this page.) You make one small change yourself; after that, everything runs from the blocktop host over SSH. With [several Firewallas](CONFIG.md#several-firewallas), make it on each of them.
 
 Verified on a Firewalla Gold Plus running Unbound 1.26.1 (December 2026).
 

@@ -3,6 +3,8 @@
 Aggregates only: totals per window, per list (list names are the only labels), freshness and
 the state of list management. No domains, clients or other per-visitor series, so the output
 holds no browsing data and its cardinality is bounded by the number of lists.
+
+With several Firewallas every sample also has a ``firewalla`` label with the name.
 """
 
 from __future__ import annotations
@@ -33,31 +35,36 @@ def _num(v: float) -> str:
 
 
 class _Out:
-    """Collects metric families, skipping ones with no samples."""
+    """Collects metric families, skipping ones with no samples. A family's samples must be in
+    one block, so those of several Firewallas are put together here."""
 
     def __init__(self) -> None:
-        self.lines: list[str] = []
+        self.labels: dict[str, str] = {}  # on every sample added from now on
+        self._families: dict[str, tuple[str, str, list[str]]] = {}
 
     def add(self, name: str, kind: str, help_: str, samples: Iterable[Sample]) -> None:
-        rows = list(samples)
-        if not rows:
-            return
-        self.lines += [f"# HELP {name} {help_}", f"# TYPE {name} {kind}"]
-        for labels, value in rows:
-            tag = ",".join(f'{k}="{_esc(v)}"' for k, v in labels.items())
-            self.lines.append(f"{name}{{{tag}}} {_num(value)}" if tag else f"{name} {_num(value)}")
+        rows = []
+        for labels, value in samples:
+            tag = ",".join(f'{k}="{_esc(v)}"' for k, v in (labels | self.labels).items())
+            rows.append(f"{name}{{{tag}}} {_num(value)}" if tag else f"{name} {_num(value)}")
+        if rows:
+            self._families.setdefault(name, (kind, help_, []))[2].extend(rows)
 
     def one(self, name: str, kind: str, help_: str, value: float | None) -> None:
         if value is not None:
             self.add(name, kind, help_, [({}, value)])
 
     def text(self) -> str:
-        return "\n".join(self.lines) + "\n"
+        lines = []
+        for name, (kind, help_, rows) in self._families.items():
+            lines += [f"# HELP {name} {help_}", f"# TYPE {name} {kind}", *rows]
+        return "\n".join(lines) + "\n"
 
 
-def render(reader: Reader) -> str:
-    """The whole exposition for the current database state."""
-    cfg, st, out = reader.cfg, reader.status(), _Out()
+def _collect(reader: Reader, out: _Out) -> None:
+    """Every metric of one Firewalla."""
+    cfg, st = reader.cfg, reader.status()
+    out.labels = {"firewalla": cfg.fw_name} if cfg.several else {}
     out.add("blocktop_build_info", "gauge", "blocktop version.", [({"version": __version__}, 1)])
     out.one(
         "blocktop_up", "gauge", "1 if the database could be read.", float(reader.conn() is not None)
@@ -192,16 +199,18 @@ def render(reader: Reader) -> str:
         "1 if blocklists.env edits are not yet applied.",
         float(bool(reader.meta("lm_dirty"))),
     )
-    return out.text()
 
 
 def _build(cfg: Config) -> str:
-    """One scrape: a fresh read-only connection in the worker thread, closed afterwards."""
-    reader = Reader(cfg)
-    try:
-        return render(reader)
-    finally:
-        reader.close()
+    """One scrape: fresh read-only connections in the worker thread, closed afterwards."""
+    out = _Out()
+    for one in cfg.firewallas:
+        reader = Reader(one)
+        try:
+            _collect(reader, out)
+        finally:
+            reader.close()
+    return out.text()
 
 
 def add_routes(
