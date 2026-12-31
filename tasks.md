@@ -236,4 +236,4 @@ Done: v1 (§12/§14), v1.1 (§15), v1.2 (§16). Current: plan.md §18. Branch: `
 - [x] tests, end-to-end run with two boxes, memory per daemon measured
 - [x] docs, CHANGELOG.md, version
 - [x] update_dns.sh 3.5.0: `NOTIFY_NAME`; docs of both repos
-- [ ] PRs → `main`
+- [x] PRs → `main`
