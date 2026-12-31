@@ -221,4 +221,9 @@ Done: v1 (§12/§14), v1.1 (§15), v1.2 (§16). Current: plan.md §18. Branch: `
 - [x] `heatmap.py`, view 7, hour screen, week by hour on the client screen
 - [x] `DeviceWatch`: busy devices, watched lists; Health line
 - [x] tests, docs, CHANGELOG.md, version
-- [ ] PR → `main`
+- [x] PR → `main`
+
+## §49 README pictures
+- [x] new pictures from v2.7.0 with made-up data: Domains, Hours, Clients, Lists
+- [x] docs compared with the code: settings, metrics, API fields, keys, schema
+- [x] PR → `main` (docs only, no version)

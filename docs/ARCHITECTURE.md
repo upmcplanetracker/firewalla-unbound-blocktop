@@ -16,7 +16,7 @@ One image, started by `blocktop supervise`:
 
 - **daemon**: the only writer. It handles the schedule, pull-now requests (checked every 2 s), retries with backoff and jitter, the circuit breaker, retention, weekly `VACUUM`, and a heartbeat file for the healthcheck. A watchdog thread keeps the heartbeat fresh during a long pull, list index or `VACUUM`, for at most 3× `PULL_TIMEOUT_SECONDS`, so the healthcheck only fails when the loop is stuck. An unexpected error fails that pull (or loop iteration) and is logged; the loop carries on. The supervisor restarts the daemon if it exits.
 - **web** (optional): `textual-serve`, which starts one TUI process per browser session. It listens on every address in `WEB_BIND` (`*` = IPv4 and IPv6 as separate sockets). The websocket URL is built from the request, not the bind address.
-- **list manager** (only with `LIST_MANAGE=on`): a worker thread in the daemon with its own database connection, so a multi-minute update never stalls pulls or the heartbeat. The UI queues rows in `manage_jobs` (`refresh`, `check_url`, `edit`, `update`; one update at a time); the worker runs them through `listmgr` over SSH, writes `##PROGRESS` events to `manage_events` (the run screen reads them), keeps `lm_status` / `lm_env` / `lm_error` / `lm_dirty` in `meta`, and wipes a job's parameters when it ends (they can hold a URL), leaving only a masked `detail` as the audit trail (30 days). A job still `running` after a restart is marked failed; for an edit, `lm_edit_inflight` (the new file's hash, held only during the swap) lets the worker check the Firewalla's file at start and turn it into done + pending if the swap had happened. `blocktop.envfile` edits `blocklists.env` line by line without touching other lines; `blocktop.runmodel` folds events into the run screen's state. Schema v8.
+- **list manager** (only with `LIST_MANAGE=on`): a worker thread in the daemon with its own database connection, so a multi-minute update never stalls pulls or the heartbeat. The UI queues rows in `manage_jobs` (`refresh`, `check_url`, `edit`, `update`, `schedule`, `allow`; one update at a time); the worker runs them through `listmgr` over SSH, writes `##PROGRESS` events to `manage_events` (the run screen reads them), keeps `lm_status` / `lm_env` / `lm_error` / `lm_dirty` in `meta`, and wipes a job's parameters when it ends (they can hold a URL), leaving only a masked `detail` as the audit trail (30 days). A job still `running` after a restart is marked failed; for an edit, `lm_edit_inflight` (the new file's hash, held only during the swap) lets the worker check the Firewalla's file at start and turn it into done + pending if the swap had happened. `blocktop.envfile` edits `blocklists.env` line by line without touching other lines; `blocktop.runmodel` folds events into the run screen's state.
 - **TUI**: `podman exec -it blocktop blocktop`. It opens the database read-only, plus a separate short-lived connection used only to add `pull_requests` and `manage_jobs` rows.
 
 ## Ingest is exactly-once
@@ -44,6 +44,7 @@ Any `blocks.log.<epoch>` files left over from a crash are finished off by the ne
 | Table | Purpose |
 |---|---|
 | `hits(bucket, domain, zone, qtype, client, list, action, source, n)` | Minute buckets; top-N reads from here |
+| `hits_daily(day, domain, n)` | The same per UTC day, so 7d and 30d stay fast |
 | `live_events(ts, domain, zone, qtype, client, list, source)` | Individual events, kept 24 h, for the Live window |
 | `files(inode, …, offset, mirror_size, closed)` | Ingest position per remote file |
 | `raw_blocks(bucket, n)` | Every block line per minute, dnsmasq duplicates included (block-% numerator) |
@@ -56,10 +57,11 @@ Any `blocks.log.<epoch>` files left over from a crash are finished off by the ne
 | `alerts_sent(key, last_sent_utc)` | Alerts currently active and when each was last sent (dedup, cooldown, resolve) |
 | `acl_events(ts, domain, mac, ip)` | dnsmasq ACL log rows (`CLIENTS=on`), joined to blocks by (domain, ts ± 1); kept 3 h past the start of the last successful pull, 2 days at most |
 | `clients(mac, ip4, ip6, first_seen, last_seen, fw_name, lan_name, dhcp_name)` | Every device seen in the ACL log, newest addresses, names from Firewalla |
+| `manage_jobs` / `manage_events` | List manager: queued jobs and their audit trail, and the progress of a run |
 
-`list` is always `''`: list attribution is done at query time (below), not stored. `''` is used instead of NULL so the upsert key stays unique. Hooks for later: `blocktop.attribute.Attributor` (no-op today), and the `source` column for more than one Firewalla.
+`list` is always `''`: list attribution is done at query time (below), not stored. `''` is used instead of NULL so the upsert key stays unique. Unused hooks: `blocktop.attribute.Attributor` (no-op), and the `source` column for more than one Firewalla.
 
-Schema v2 adds `raw_blocks`, `qstats`, `domains`; v3 adds `domains.zone` and the list tables; v4 adds `acl_events` and `clients`; v5 adds the Firewalla name columns to `clients`; v6 removes the `ff:ff:ff:ff:ff:ff` placeholder from `clients`. Upgrades backfill from `hits` once.
+Schema v2 adds `raw_blocks`, `qstats`, `domains`; v3 adds `domains.zone` and the list tables; v4 adds `acl_events` and `clients`; v5 adds the Firewalla name columns to `clients`; v6 removes the `ff:ff:ff:ff:ff:ff` placeholder from `clients`; v7 adds `manage_jobs` and `manage_events`; v8 adds `qstats.up`; v9 rebuilds `zone_owner` (the last file that defines a zone owns it). Upgrades backfill from `hits` once.
 
 ## Clients (`CLIENTS=on`)
 
@@ -85,6 +87,7 @@ Each pull samples Unbound's counters *before* listing the log, so every block lo
 
 1h, 24h, 7d and 30d are filtered to those no longer than `DAYS_KEEP_DATA`. If the database holds less history than a window covers, that column's footer says so, e.g. `partial: 9d, since Dec 6`.
 
-## Not built yet
+## Considered and dropped
 
-Multiple Firewallas. (Native RPZ was considered and dropped: no real advantage over the converted `local-zone` files.)
+- Several Firewallas: there is no second one to use it with.
+- Native RPZ: no real advantage over the converted `local-zone` files.
