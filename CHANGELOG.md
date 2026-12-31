@@ -2,6 +2,14 @@
 
 Breaking changes and security fixes, newest first. For everything else, see the [releases](https://github.com/upmcplanetracker/firewalla-unbound-blocktop/releases).
 
+## v2.8.0
+
+No breaking changes, and nothing to change in your Quadlet or compose file if you have one Firewalla.
+
+**New**
+
+- **Several Firewallas in one blocktop:** set `FW2_HOST` (up to `FW9_HOST`) and press `w` to switch. Each has its own database, so the history you have stays where it is. Raise the container's memory limit by 256 MB for each one you add. [Details](docs/CONFIG.md#several-firewallas).
+
 ## v2.7.0
 
 No breaking changes, and nothing to change in your Quadlet or compose file.

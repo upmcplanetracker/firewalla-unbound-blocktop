@@ -19,6 +19,10 @@ One image, started by `blocktop supervise`:
 - **list manager** (only with `LIST_MANAGE=on`): a worker thread in the daemon with its own database connection, so a multi-minute update never stalls pulls or the heartbeat. The UI queues rows in `manage_jobs` (`refresh`, `check_url`, `edit`, `update`, `schedule`, `allow`; one update at a time); the worker runs them through `listmgr` over SSH, writes `##PROGRESS` events to `manage_events` (the run screen reads them), keeps `lm_status` / `lm_env` / `lm_error` / `lm_dirty` in `meta`, and wipes a job's parameters when it ends (they can hold a URL), leaving only a masked `detail` as the audit trail (30 days). A job still `running` after a restart is marked failed; for an edit, `lm_edit_inflight` (the new file's hash, held only during the swap) lets the worker check the Firewalla's file at start and turn it into done + pending if the swap had happened. `blocktop.envfile` edits `blocklists.env` line by line without touching other lines; `blocktop.runmodel` folds events into the run screen's state.
 - **TUI**: `podman exec -it blocktop blocktop`. It opens the database read-only, plus a separate short-lived connection used only to add `pull_requests` and `manage_jobs` rows.
 
+## Several Firewallas
+
+Each has its own daemon process, database, log mirror, pull lock, heartbeat and ssh connection, so one that is off or slow never holds up another, and the schema knows nothing about it. The supervisor starts `blocktop daemon --fw N` for each. `config.load()` returns the first one's `Config` with the rest in `others`: a further one is loaded from the same environment with its `FW2_…` values on top, then gets `fw2/` folders. The TUI keeps a read-only connection per database and swaps `cfg` and `reader` on `w`; the API and the metrics open one per request.
+
 ## Ingest is exactly-once
 
 Each remote file is tracked by inode: `offset`, a head hash (catches a reused inode), and the mirror path, start position and *committed* length. Each chunk goes through these steps:
@@ -59,7 +63,7 @@ Any `blocks.log.<epoch>` files left over from a crash are finished off by the ne
 | `clients(mac, ip4, ip6, first_seen, last_seen, fw_name, lan_name, dhcp_name)` | Every device seen in the ACL log, newest addresses, names from Firewalla |
 | `manage_jobs` / `manage_events` | List manager: queued jobs and their audit trail, and the progress of a run |
 
-`list` is always `''`: list attribution is done at query time (below), not stored. `''` is used instead of NULL so the upsert key stays unique. Unused hooks: `blocktop.attribute.Attributor` (no-op), and the `source` column for more than one Firewalla.
+`list` is always `''`: list attribution is done at query time (below), not stored. `''` is used instead of NULL so the upsert key stays unique. Unused hooks: `blocktop.attribute.Attributor` (no-op), and the `source` column (several Firewallas have a database each instead).
 
 Schema v2 adds `raw_blocks`, `qstats`, `domains`; v3 adds `domains.zone` and the list tables; v4 adds `acl_events` and `clients`; v5 adds the Firewalla name columns to `clients`; v6 removes the `ff:ff:ff:ff:ff:ff` placeholder from `clients`; v7 adds `manage_jobs` and `manage_events`; v8 adds `qstats.up`; v9 rebuilds `zone_owner` (the last file that defines a zone owns it). Upgrades backfill from `hits` once.
 
@@ -89,5 +93,5 @@ Each pull samples Unbound's counters *before* listing the log, so every block lo
 
 ## Considered and dropped
 
-- Several Firewallas: there is no second one to use it with.
+- One view that adds up several Firewallas: the counts would add up, but block %, list credit, trends and drill-down differ per box.
 - Native RPZ: no real advantage over the converted `local-zone` files.

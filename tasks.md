@@ -227,3 +227,13 @@ Done: v1 (§12/§14), v1.1 (§15), v1.2 (§16). Current: plan.md §18. Branch: `
 - [x] new pictures from v2.7.0 with made-up data: Domains, Hours, Clients, Lists
 - [x] docs compared with the code: settings, metrics, API fields, keys, schema
 - [x] PR → `main` (docs only, no version)
+
+## §50 several Firewallas
+- [x] config: `FW2_` … `FW9_`, checks, own paths
+- [x] supervisor, healthcheck, `--fw`, log prefix, startup summary
+- [x] TUI: `w`, header; list jobs per box
+- [x] API, metrics, alerts name the box
+- [x] tests, end-to-end run with two boxes, memory per daemon measured
+- [x] docs, CHANGELOG.md, version
+- [x] update_dns.sh 3.5.0: `NOTIFY_NAME`; docs of both repos
+- [x] PRs → `main`

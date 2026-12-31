@@ -735,3 +735,14 @@ Branches `fix/boundary-hardening-5` here and in firewalla-huge-blocklists. Each 
 - **Watched lists** look at every list that has the zone, not only at the one Unbound credits.
 - **Events, not conditions:** no "resolved", and at most one per device, kind and cooldown.
 - Several Firewallas: considered and dropped, there is no second one to use it with.
+
+## 50. Several Firewallas (Dec 31 2026, branch `feat/multiple-firewallas`, v2.8.0)
+Reverses the last line of §48: asked for after all.
+- **One database and one daemon process per Firewalla.** Nearly everything in the schema (`meta`, `files`, `lists`, `zone_owner`, `clients`, `alerts_sent`, `manage_jobs`) belongs to one box. Adding `source` to every key would mean a migration of a month of history and a change to every query. Separate files need neither, and a box that is off, slow or failing cannot hold up the other.
+- **Config:** `FW_*` stays the first box. `FW2_HOST` … `FW9_HOST` add more; `FW2_<NAME>` overrides a setting that belongs to a box (SSH, paths, clients, list management), everything else is shared. The number names the folder (`db/fw2/`, `logs/fw2/`), so it must not change later. A shared setting with a prefix, a missing host, the same host twice (two daemons would rotate each other's log) and the same name twice stop startup.
+- **`load()` still returns one `Config`**, with the rest in `others`: with one Firewalla nothing changes, paths, argv, API, metric labels and log lines included.
+- **UI:** `w` shows the next Firewalla. The header warns when another one is stale or failing. View, filter and grouping stay. `w` only on the main screen: the screens on top hold a reader of their own.
+- **API / metrics:** `/api/summary?fw=2`; label `firewalla` on every metric, only with several.
+- **Not included:** a combined view. The counts would add up, but block %, list credit, trends and drill-down differ per box.
+- **Measured** (real supervisor, two simulated boxes, each 32 MB of log and a list of 500,000 zones): a daemon peaks at about 235 MB in that first pull and holds about 110 MB afterwards. Two first pulls at once do not fit in the 256 MB of the example files, so the docs ask for 256 MB more per further Firewalla.
+- **firewalla-huge-blocklists:** runs per box and needs nothing to work with several. One gap: its own alerts all said "Firewalla: …", whichever box sent them. `NOTIFY_NAME` in script 3.5.0.

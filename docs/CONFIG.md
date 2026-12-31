@@ -22,6 +22,39 @@ All values are checked at startup. Bad config stops the container with exit code
 | `SOURCE_NAME` | `firewalla` | Label stored with every hit |
 | `SSH_CONNECT_TIMEOUT` | `10` | Seconds |
 
+## Several Firewallas
+
+`FW_HOST` is the first one. Add up to eight more with `FW2_HOST` to `FW9_HOST`:
+
+```bash
+FW_HOST=192.168.1.1
+FW_NAME=Home
+FW2_HOST=192.168.2.1
+FW2_NAME=Office
+```
+
+1. Prepare each Firewalla as in [Firewalla side](FIREWALLA.md#one-time-setup-you-apply-it), and authorize the SSH key on it.
+2. Add its host key to the same known-hosts file: `ssh-keyscan -t ed25519 192.168.2.1 >> known_hosts` (verify it!).
+3. **Raise the container's memory limit by 256 MB for each further Firewalla**, e.g. `--memory=512m` (Quadlet) or `mem_limit: 512m` (compose) for two. Every Firewalla has a daemon of its own. In a test, one needed 235 MB during a large first pull and 110 MB afterwards. From four Firewallas on, also raise the size of the `/tmp` tmpfs (16 MB for each).
+4. Restart, and check with `blocktop check-config`: it lists every Firewalla.
+
+`w` shows the next one in the same view. The header warns when one that is not on screen is stale or failing. `r`, Live, exports and list management act on the one on screen. There is no combined view.
+
+All settings are shared, except these. One that is not set is taken from the first Firewalla, but the host is required and the name is `Firewalla 2` and so on:
+
+| For the second Firewalla | Overrides |
+|---|---|
+| `FW2_HOST`, `FW2_NAME`, `FW2_PORT`, `FW2_USER`, `FW2_SSH_KEY`, `FW2_KNOWN_HOSTS`, `FW2_LOG_DIR`, `FW2_LOG_NAME`, `FW2_UNBOUND_DIR` | the `FW_` setting of the same name |
+| `FW2_ALLOW_FILE`, `FW2_LIST_DIR`, `FW2_LIST_PATTERN`, `FW2_LIST_MANAGE`, `FW2_LIST_SCRIPT`, `FW2_LIST_ENV_FILE` | `ALLOW_FILE`, `LIST_DIR`, … |
+| `FW2_CLIENTS`, `FW2_ACL_LOG`, `FW2_CLIENT_NAMES`, `FW2_CLIENT_NETWORKS`, `FW2_NOTIFY_CLIENTS`, `FW2_NOTIFY_CLIENT_LISTS` | `CLIENTS`, `ACL_LOG`, … |
+
+`_FILE` works here too (`FW2_CLIENT_NAMES_FILE`). Any other `FW2_` variable, the same host twice, or the same name twice stops startup.
+
+- **Data:** the first Firewalla keeps its files where they are. The others get a folder named after their number: `fw2/` in the database folder and in `LOG_DIR`. Don't change a number later, or that Firewalla starts with an empty history. Removing its settings leaves its folders; delete them yourself.
+- **Commands:** `blocktop --fw 2` opens the TUI on the second one. `forget-clients` and `reimport` do all of them, or one with `--fw 2`.
+- **API, metrics, alerts:** `/api/summary?fw=2`; a `firewalla` label on every metric; the name in the title of every alert.
+- **Healthcheck:** fails when the daemon of any Firewalla is stuck. A Firewalla that can't be reached doesn't count: its pulls fail, and the others go on.
+
 ## Running without a container
 
 Needs Python 3.13+ and the OpenSSH client (`ssh`) on the host. Tested with a plain venv.
@@ -131,7 +164,7 @@ Off until `NOTIFY_URL` is set. Checked once a minute from the daemon's own statu
 | Variable | Default | Notes |
 |---|---|---|
 | `NOTIFY_URL` | _(empty)_ | ntfy topic URL (`https://ntfy.sh/my-topic`, or your own server) or a webhook URL. `http(s)://` only. The startup summary shows only the server, as the path works like a password |
-| `NOTIFY_KIND` | `ntfy` | `ntfy` (text POST with `Title`/`Priority`/`Tags`) or `webhook` (JSON `{key, title, message, state, source}`) |
+| `NOTIFY_KIND` | `ntfy` | `ntfy` (text POST with `Title`/`Priority`/`Tags`) or `webhook` (JSON `{key, title, message, state, source}`, with several Firewallas also `firewalla`: the same `key` can then come from each of them) |
 | `NOTIFY_TOKEN` | _(empty)_ | Sent as `Authorization: Bearer …`. Masked in the startup summary; prefer `NOTIFY_TOKEN_FILE` |
 | `NOTIFY_STALE_HOURS` | `3` | Alert when no pull has succeeded for this long (counted from daemon start if it never succeeded) |
 | `NOTIFY_COOLDOWN_HOURS` | `6` | Re-send an alert that is still active at most this often |
@@ -153,7 +186,7 @@ With `LIST_MANAGE=on` also:
 
 `NOTIFY_URL` must be the final address: a redirect (http to https) is not followed and the log says where it points.
 
-`update_dns.sh` 3.3.0 and newer can send the first three itself, straight from the Firewalla after its nightly run. If you turn that on, set `NOTIFY_LISTS=off` here so you don't get them twice.
+`update_dns.sh` 3.3.0 and newer can send the first three itself, straight from the Firewalla after its nightly run. If you turn that on, set `NOTIFY_LISTS=off` here so you don't get them twice. With several Firewallas, also give each a `NOTIFY_NAME` there (3.5.0 and newer), so its messages say which one it is.
 
 ### Alerts per device
 
@@ -253,6 +286,7 @@ The header's `next:` is the next scheduled pull with a countdown, e.g. `next: 11
 | `g` | Group by site / flat list of full domains |
 | `Enter` | On a site row: expand or collapse it. On a domain row: drill down: per-window counts, 24 h hourly sparkline, matching blocklist zone, query types, clients (`CLIENTS=on`), allow commands. On a client row: name, MAC, IPs, network, per-window counts, its last 7 days by hour and its top blocked domains (Enter on one drills down). On an hour in the Hours view: its devices (`CLIENTS=on`) and top domains |
 | Drill-down: `a` | Copy the allow commands (OSC 52). See [Allowing a domain](FIREWALLA.md#allowing-a-domain) |
+| `w` | Next Firewalla, same view and filter (only with [several](#several-firewallas)) |
 | `p` / `e` / `?` / `q` | Pause · export CSV+JSON of Domains/Clients/TLDs/New/Lists/Hours to `/data/db/exports` (`blocktop-<view>-<local time><UTC offset>`, so the repeated hour when DST ends never reuses a name) · help · quit |
 | Live window: `f` / `/` / `Esc` | Follow off / on · filter · back |
 | Drill-down, client and help screens: `Esc` (or `q`) | Exit, back to the screen underneath (shown as `esc Exit` in the footer) |
@@ -287,6 +321,8 @@ If the page says it was opened under a name it does not know, add that name to `
 
 `GET /api/summary?top=N` (top-N per window, default 5, capped at `TOP_N`), served with the web UI. Read-only. Flat keys for dashboards: `status`, `stale`, `last_success`, `next_pull`, `newest_event`, `blocked_<window>`, `block_pct_<window>` (`null` until there are two query-stat samples), `new_domains`, `new_window_hours`, `generated`, `version`; plus `windows[]` (`key`, `title`, `since`, `blocked`, `block_pct`, `top[]`, `lists[]` with `name`/`file`/`removed`/`blocked`/`share_pct`, and with `CLIENTS=on` `clients[]` with `client`/`name`/`count`) and `query_stats`. Windows hidden by `DAYS_KEEP_DATA` are left out.
 
+With [several Firewallas](#several-firewallas) this is the first one; `?fw=2` returns the second. Two more keys: `firewalla` (its name) and `firewallas[]` (`fw`, `name`, `status`, `stale`, `last_success` of each).
+
 gethomepage `customapi` example:
 
 ```yaml
@@ -304,7 +340,7 @@ gethomepage `customapi` example:
 
 ## Prometheus metrics
 
-`GET /metrics` on the web port (`METRICS_ENABLED`, default follows `API_ENABLED`; needs `WEB_ENABLED=true`). Aggregates only: no domains, clients or addresses, and the only labels are `window` and list names, so the series count is bounded by your number of lists. The body is cached for 15 s, so scraping more often costs nothing extra. Like the JSON API it has no login; keep the port on the LAN or behind your authenticating proxy.
+`GET /metrics` on the web port (`METRICS_ENABLED`, default follows `API_ENABLED`; needs `WEB_ENABLED=true`). Aggregates only: no domains, clients or addresses, and the only labels are `window` and list names, so the series count is bounded by your number of lists. With [several Firewallas](#several-firewallas) every metric also has the label `firewalla` with the name. The body is cached for 15 s, so scraping more often costs nothing extra. Like the JSON API it has no login; keep the port on the LAN or behind your authenticating proxy.
 
 ```yaml
 scrape_configs:

@@ -100,6 +100,12 @@ def summary_lines(cfg: Config, plan: list[Bind] | None = None) -> list[str]:
     ]
     mark = {"set": "*", "default": " ", "file": "f"}
     lines += [f"  {mark[src]} {name}={value}" for name, value, src in cfg.settings]
+    for other in cfg.others:
+        lines.append(
+            f"Firewalla {other.fw_number}: {other.fw_name} ({other.fw_host}), "
+            f"database {other.db_path}, as above except:"
+        )
+        lines += [f"  {mark[src]} {name}={value}" for name, value, src in other.settings]
     if not cfg.web_enabled:
         lines.append("web: disabled (WEB_ENABLED=false)")
         return lines

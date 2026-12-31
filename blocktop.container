@@ -26,6 +26,7 @@ ReadOnly=true
 Tmpfs=/tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777
 DropCapability=ALL
 NoNewPrivileges=true
+# Several Firewallas (FW2_HOST ...): 256m more memory for each further one.
 PodmanArgs=--pids-limit=256 --memory=256m
 
 EnvironmentFile=%h/.config/blocktop/blocktop.env

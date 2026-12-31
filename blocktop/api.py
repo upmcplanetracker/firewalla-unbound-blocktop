@@ -3,6 +3,9 @@
 ``GET /api/summary[?top=N]`` returns status, per-window totals with block % and top-N (and the
 top-N clients with ``CLIENTS=on``), and flat convenience keys (``blocked_24h`` …) so a
 dashboard widget needs no array paths.
+
+With several Firewallas the summary is the first one's; ``?fw=2`` asks for another, and
+``firewallas`` lists them all with their state.
 """
 
 from __future__ import annotations
@@ -68,6 +71,7 @@ def summary(reader: Reader, top: int = DEFAULT_TOP) -> dict[str, Any]:
     allq = reader.qstats(0)
     return {
         "version": __version__,
+        **({"firewalla": cfg.fw_name} if cfg.several else {}),
         "generated": now,
         "status": st.status,
         "stale": st.stale,
@@ -92,23 +96,43 @@ def summary(reader: Reader, top: int = DEFAULT_TOP) -> dict[str, Any]:
     }
 
 
-def _build(cfg: Config, top: int) -> dict[str, Any]:
-    """One request: a fresh read-only connection in the worker thread, closed afterwards."""
-    reader = Reader(cfg)
+def _state(reader: Reader) -> dict[str, Any]:
+    """One entry of ``firewallas``."""
+    st = reader.status()
+    return {
+        "fw": reader.cfg.fw_number,
+        "name": reader.cfg.fw_name,
+        "status": st.status,
+        "stale": st.stale,
+        "last_success": st.last_success,
+    }
+
+
+def _build(cfg: Config, number: int, top: int) -> dict[str, Any]:
+    """One request: fresh read-only connections in the worker thread, closed afterwards."""
+    readers = {c.fw_number: Reader(c) for c in cfg.firewallas}
     try:
-        return summary(reader, top)
+        body = summary(readers[number], top)
+        if cfg.several:
+            body["firewallas"] = [_state(r) for r in readers.values()]
+        return body
     finally:
-        reader.close()
+        for reader in readers.values():
+            reader.close()
 
 
 def add_routes(app: web.Application, cfg: Config) -> None:
     """Register ``/api/summary`` on ``app``; queries run off the event loop."""
+    known = [str(c.fw_number) for c in cfg.firewallas]
 
     async def handle(request: web.Request) -> web.Response:
         raw = request.query.get("top", str(DEFAULT_TOP))
         if not raw.isdecimal() or len(raw) > 4:
             raise web.HTTPBadRequest(text="top must be a non-negative integer")
-        body = await asyncio.to_thread(_build, cfg, int(raw))
+        number = request.query.get("fw", "1")
+        if number not in known:
+            raise web.HTTPBadRequest(text=f"fw must be one of {', '.join(known)}")
+        body = await asyncio.to_thread(_build, cfg, int(number), int(raw))
         return web.json_response(body, headers={"Cache-Control": "no-store"})
 
     app.router.add_get("/api/summary", handle, name="api-summary")

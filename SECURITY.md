@@ -10,7 +10,7 @@ DNS block logs are browsing history: they show which apps and sites your househo
 
 | Asset | Protection |
 |---|---|
-| SSH key to the Firewalla | Use a dedicated key, mounted read-only, mode 600. Restrict it on the Firewalla (below) |
+| SSH key to the Firewalla | Use a dedicated key, mounted read-only, mode 600. Restrict it on the Firewalla (below). Several Firewallas share it unless you give one its own (`FW2_SSH_KEY`) |
 | Firewalla host identity | Pinned `known_hosts`, `StrictHostKeyChecking=yes`, `BatchMode=yes`, `UpdateHostKeys=no`. A changed key fails the pull and is never retried |
 | Block history | DB file 0600, mirror files 0600, folders 0750. Nothing is sent anywhere, except the alerts you turn on (below) |
 | The Firewalla itself | Nothing is installed by blocktop. With `LIST_MANAGE=off` (default) the only writes are renaming and deleting its own `blocks.log.<epoch>` files (strict name check), renaming one back after an interrupted rotation, plus `unbound-control log_reopen`, and `REMOTE_DELETE=false` turns even those off. `unbound-control stats_noreset` is read-only (`QSTATS_ENABLED=false` skips it). `/api/summary` and `/metrics` expose aggregates only (no domains or clients in `/metrics`) and have no login, like the web UI; keep the port on the LAN or behind an authenticating proxy. The drill-down's allow commands are displayed (`a`) and, only with `LIST_MANAGE=on`, run by the daemon after a confirmation (`A`): they are built only for names made of `a-z 0-9 . _ -` because names come from the log, and only touch `ALLOW_FILE` and the running Unbound. The schedule dialog runs `update_dns.sh --install-cron` / `--remove-cron` with a validated 5-field expression |

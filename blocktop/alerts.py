@@ -344,13 +344,16 @@ def http_sender(cfg: Config) -> Sender:
     """Sender for ``NOTIFY_KIND`` (``ntfy`` text POST or ``webhook`` JSON POST)."""
 
     def send(alert: Alert, resolved: bool) -> None:
+        title = alert.title
+        if cfg.several:  # all of them send the same titles to the same address
+            title = title.replace("blocktop:", f"blocktop ({cfg.fw_name}):", 1)
         headers = {"User-Agent": "blocktop"}
         if cfg.notify_token:
             headers["Authorization"] = f"Bearer {cfg.notify_token}"
         if cfg.notify_kind == "ntfy":
             body = alert.message.encode("utf-8")
             headers |= {
-                "Title": alert.title,
+                "Title": title,
                 "Priority": "default" if resolved else "high",
                 "Tags": "white_check_mark" if resolved else "warning",
                 "Content-Type": "text/plain; charset=utf-8",
@@ -359,10 +362,11 @@ def http_sender(cfg: Config) -> Sender:
             body = json.dumps(
                 {
                     "key": alert.key,
-                    "title": alert.title,
+                    "title": title,
                     "message": alert.message,
                     "state": "resolved" if resolved else "firing",
                     "source": cfg.source,
+                    **({"firewalla": cfg.fw_name} if cfg.several else {}),
                 }
             ).encode("utf-8")
             headers["Content-Type"] = "application/json"

@@ -38,6 +38,8 @@ Optional: which device each block came from (`CLIENTS=on`, read from Firewalla's
 
 Optional: alerts through ntfy or a webhook when pulls stop working, a list update fails, or a device is blocked far more than usual (`NOTIFY_URL`). See [Alerts](docs/CONFIG.md#alerts).
 
+Optional: several Firewallas in one blocktop (`FW2_HOST`, …); `w` switches between them. See [Several Firewallas](docs/CONFIG.md#several-firewallas).
+
 ## Prerequisites
 
 - Firewalla reachable on your LAN with SSH enabled

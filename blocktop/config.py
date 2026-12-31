@@ -13,7 +13,7 @@ import ipaddress
 import os
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -54,6 +54,36 @@ _MAC = re.compile(r"[0-9a-f]{2}(:[0-9a-f]{2}){5}")
 PLACEHOLDER_MACS = frozenset({"ff:ff:ff:ff:ff:ff", "00:00:00:00:00:00"})
 _CLIENT_NAME = re.compile(r"[A-Za-z0-9 ._'()-]{1,32}")
 DEFAULT_ACL_LOG = "/alog/dnsmasq-acl.log"
+
+# More Firewallas: ``FW2_HOST`` … ``FW9_HOST`` add one each, and ``FW2_<NAME>`` overrides one of
+# these settings for it (``FW_USER`` -> ``FW2_USER``, ``CLIENTS`` -> ``FW2_CLIENTS``). Everything
+# else is shared.
+MAX_FIREWALLAS = 9
+PER_FIREWALLA = (
+    "FW_HOST",
+    "FW_NAME",
+    "FW_PORT",
+    "FW_USER",
+    "FW_SSH_KEY",
+    "FW_KNOWN_HOSTS",
+    "FW_LOG_DIR",
+    "FW_LOG_NAME",
+    "FW_UNBOUND_DIR",
+    "ALLOW_FILE",
+    "LIST_DIR",
+    "LIST_PATTERN",
+    "LIST_MANAGE",
+    "LIST_SCRIPT",
+    "LIST_ENV_FILE",
+    "CLIENTS",
+    "ACL_LOG",
+    "CLIENT_NAMES",
+    "CLIENT_NETWORKS",
+    "NOTIFY_CLIENTS",
+    "NOTIFY_CLIENT_LISTS",
+)
+_NOT_INHERITED = frozenset({"FW_HOST", "FW_NAME"})
+_NUMBERED = re.compile(r"FW(\d+)_.+")
 
 
 class ConfigError(Exception):
@@ -163,6 +193,16 @@ class Config:
     run_dir: Path = field(default=Path("/tmp/blocktop"))  # noqa: S108 - tmpfs in container
     # (name, shown value, "set" | "default" | "file") per variable read; startup summary only
     settings: tuple[tuple[str, str, str], ...] = field(default=(), repr=False, compare=False)
+    # Several Firewallas: this one's number (1 = the ``FW_`` settings), whether there are more,
+    # and, on the first one only, the configurations of the others.
+    fw_number: int = 1
+    several: bool = False
+    others: tuple[Config, ...] = field(default=(), repr=False)
+
+    @property
+    def firewallas(self) -> tuple[Config, ...]:
+        """Every configured Firewalla, this one first."""
+        return (self, *self.others)
 
     @property
     def remote_log_path(self) -> str:
@@ -423,9 +463,118 @@ def load(env: Mapping[str, str] | None = None, *, require_ssh: bool = True) -> C
     """Build a :class:`Config` from ``env`` (defaults to ``os.environ``).
 
     ``require_ssh=False`` skips key/known_hosts checks for UI-only processes that
-    never open SSH connections.
+    never open SSH connections. Further Firewallas are in :attr:`Config.others`.
     """
-    e = _Env(os.environ if env is None else env)
+    env = os.environ if env is None else env
+    cfg, errors = _load_one(env, require_ssh)
+    numbers, bad = _firewalla_numbers(env)
+    errors += bad
+    others = []
+    for number in numbers:
+        other, more = _load_other(env, number, require_ssh, errors)
+        errors += more
+        others.append(other)
+    if others:
+        cfg = replace(cfg, several=True, others=tuple(others))
+        errors = errors or _same_twice(cfg)
+    if errors:
+        raise ConfigError("invalid configuration:\n  - " + "\n  - ".join(errors))
+    return cfg
+
+
+def _numbered(name: str, number: int) -> str:
+    """``FW_USER`` -> ``FW2_USER``, ``CLIENTS`` -> ``FW2_CLIENTS``."""
+    return f"FW{number}_{name.removeprefix('FW_')}"
+
+
+def _firewalla_numbers(env: Mapping[str, str]) -> tuple[list[int], list[str]]:
+    """Numbers of the further Firewallas in ``env``, and what is wrong with their variables."""
+    numbers: set[int] = set()
+    errors = []
+    for key in sorted(env):
+        match = _NUMBERED.fullmatch(key)
+        if match is None or not env[key].strip():
+            continue
+        number = int(match[1])
+        if match[1] not in {str(n) for n in range(2, MAX_FIREWALLAS + 1)}:
+            errors.append(
+                f"{key}: the first Firewalla is FW_…, the others are FW2_… to FW{MAX_FIREWALLAS}_…"
+            )
+        elif key not in {
+            _numbered(name, number) + suffix for name in PER_FIREWALLA for suffix in ("", "_FILE")
+        }:
+            errors.append(f"{key}: not a setting a single Firewalla can have")
+        else:
+            numbers.add(number)
+    return sorted(numbers), errors
+
+
+def _load_other(
+    env: Mapping[str, str], number: int, require_ssh: bool, known: list[str]
+) -> tuple[Config, list[str]]:
+    """Firewalla ``number``: the shared settings with its own on top, and folders of its own.
+
+    Errors use the names it was configured with; those in ``known`` (an inherited value that is
+    already reported) are left out.
+    """
+    own = {}
+    derived = {k: v for k, v in env.items() if k.removesuffix("_FILE") not in _NOT_INHERITED}
+    for name in PER_FIREWALLA:
+        found = {
+            name + suffix: value
+            for suffix in ("", "_FILE")
+            if (value := env.get(_numbered(name, number) + suffix, "")).strip()
+        }
+        if found:  # both forms of the inherited one go: a file would win over a plain value
+            derived.pop(name, None)
+            derived.pop(f"{name}_FILE", None)
+            derived |= found
+            own[name] = _numbered(name, number)
+    if "FW_NAME" not in own:
+        derived["FW_NAME"] = f"Firewalla {number}"
+    cfg, raw = _load_one(derived, require_ssh)
+    errors = []
+    if "FW_HOST" not in own and not require_ssh:  # with SSH, _load_one says so
+        raw.append("FW_HOST: required")
+    for error in raw:
+        name, _, why = error.partition(":")
+        base = name if name in PER_FIREWALLA else name.removesuffix("_FILE")
+        if base not in own and error in known:
+            continue
+        shown = _numbered(name, number) if base in PER_FIREWALLA else name
+        errors.append(f"{shown}:{why}")
+    folder = f"fw{number}"
+    cfg = replace(
+        cfg,
+        log_dir=cfg.log_dir / folder,
+        db_path=cfg.db_path.parent / folder / cfg.db_path.name,
+        run_dir=cfg.run_dir / folder,
+        settings=tuple((own[k], v, src) for k, v, src in cfg.settings if k in own),
+        fw_number=number,
+        several=True,
+    )
+    return cfg, errors
+
+
+def _same_twice(cfg: Config) -> list[str]:
+    """Two daemons on one Firewalla would rotate and delete each other's log; two of the same
+    name could not be told apart in the UI, alerts and metrics."""
+    errors = []
+    hosts: dict[tuple[str, int], int] = {}
+    names: dict[str, int] = {}
+    for c in cfg.firewallas:
+        first = hosts.setdefault((c.fw_host.lower(), c.fw_port), c.fw_number)
+        if first != c.fw_number and c.fw_host:
+            errors.append(f"FW{c.fw_number}_HOST: the same as Firewalla {first}")
+        first = names.setdefault(c.fw_name.lower(), c.fw_number)
+        if first != c.fw_number:
+            errors.append(f"FW{c.fw_number}_NAME: the same as Firewalla {first}")
+    return errors
+
+
+def _load_one(env: Mapping[str, str], require_ssh: bool) -> tuple[Config, list[str]]:
+    """One Firewalla's configuration from the plain variable names, and every problem found."""
+    e = _Env(env)
 
     tz_name = e.str_("TZ", "UTC")
     try:
@@ -537,6 +686,4 @@ def load(env: Mapping[str, str] | None = None, *, require_ssh: bool = True) -> C
     )
     if cfg.notify_clients and not cfg.clients_enabled:
         e.errors.append("NOTIFY_CLIENTS: needs CLIENTS=on")
-    if e.errors:
-        raise ConfigError("invalid configuration:\n  - " + "\n  - ".join(e.errors))
-    return cfg
+    return cfg, e.errors
