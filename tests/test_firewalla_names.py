@@ -28,7 +28,7 @@ HOSTS = {
         "dhcpName": "Pixel-8",
         "bname": "Generic PCL Laser Printer",
     },
-    LANONLY: {"localDomain": "pihole1", "dhcpName": "pihole1", "bname": "Printer"},
+    LANONLY: {"localDomain": "server1", "dhcpName": "server1", "bname": "Printer"},
     DHCPONLY: {"dnsmasq.dhcp.leaseName": "Nest-Cam"},
     BONJOUR: {"localDomain": "den.tv", "bname": "Den TV", "bonjourName": "Den TV"},
 }
@@ -53,7 +53,7 @@ def test_names_priority_and_bonjour_ignored(make_env, fake_redis) -> None:  # ty
     label = {m: clients.label(env.cfg, m, names) for m in (NAMED, LANONLY, DHCPONLY, BARE)}
     assert label == {
         NAMED: "Missy Pixel 8",  # app name
-        LANONLY: "pihole1.lan",  # Firewalla's default .lan name, never "Printer"
+        LANONLY: "server1.lan",  # Firewalla's default .lan name, never "Printer"
         DHCPONLY: "front door cam",  # CLIENT_NAMES wins over Firewalla
         BARE: BARE,
     }
@@ -74,7 +74,7 @@ def test_custom_lan_suffix(make_env, fake_redis) -> None:  # type: ignore[no-unt
     fake_redis(HOSTS, suffix="home.arpa")
     env = make_env(CLIENTS="on")
     conn = seed(env, [LANONLY])
-    assert store.client_names(conn)[LANONLY].lan_name == "pihole1.home.arpa"
+    assert store.client_names(conn)[LANONLY].lan_name == "server1.home.arpa"
 
 
 def test_rename_in_app_shows_up_on_next_poll(make_env, fake_redis) -> None:  # type: ignore[no-untyped-def]
@@ -175,7 +175,7 @@ async def test_ui_names_wrap_and_drill_to_ip_mac(make_env, fake_redis) -> None: 
         await pilot.press("escape")
         app.push_screen(DrillScreen(app.reader, "d1.example"))
         await pilot.pause()
-        assert "pihole1.lan" in str(app.screen.query_one("#drill-clients", Static).render())
+        assert "server1.lan" in str(app.screen.query_one("#drill-clients", Static).render())
         await pilot.press("escape")
         await pilot.press("L")
         await pilot.pause()
