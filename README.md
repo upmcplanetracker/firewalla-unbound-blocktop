@@ -1,13 +1,32 @@
 # firewalla-unbound-blocktop
 
-htop-style terminal dashboard of what Unbound on a Firewalla blocks: top 20 blocked domains for the last hour, 24 hours, 7 days and 30 days, plus a live 5-minute view for "why is this app broken right now?". It runs in a hardened container on another Linux host and pulls Unbound's block log over SSH every hour.
+htop-style terminal dashboard of what Unbound on a Firewalla blocks: top 20 blocked domains for the last hour, 24 hours, 7 days and 30 days, a heatmap by hour, plus a live 5-minute view for "why is this app broken right now?". It runs in a hardened container on another Linux host and pulls Unbound's block log over SSH every hour.
 
-![blocktop dashboard](docs/screenshot.svg)
+![Domains view: top blocked sites for the last hour, 24 hours, 7 days and 30 days](docs/screenshot.svg)
 
 > [!WARNING]
 > **AI warning:** this project was built heavily with Claude (Anthropic). Review it before you trust it with your network.
 
 Hobby project, not for profit. No thanks needed.
+
+## Views
+
+`1` Domains · `2` Clients · `3` TLDs · `4` Health · `5` New (first blocked in the last 24 hours) · `6` Lists · `7` Hours · `L` Live. [All keys](docs/CONFIG.md#keys)
+
+**`7` Hours** shows when things get blocked. Enter on an hour shows what was blocked then, and from which devices (`CLIENTS=on`):
+
+![Hours view: a heatmap with a row per day and a column per hour](docs/screenshot-hours.svg)
+
+<details>
+<summary>Clients and Lists</summary>
+
+![Clients view: blocks per device](docs/screenshot-clients.svg)
+
+![Lists view: blocks per blocklist](docs/screenshot-lists.svg)
+
+</details>
+
+The pictures show made-up data, with `TOP_N=12`.
 
 ## Works with firewalla-huge-blocklists
 
@@ -16,6 +35,8 @@ Hobby project, not for profit. No thanks needed.
 Optional: add, edit, enable, reorder and update those lists, preview an update before applying it, set the daily schedule, and allow a domain from its drill-down, all from the TUI (`LIST_MANAGE=on`, off by default). See [Managing lists](docs/BLOCKLISTS.md#managing-lists-from-blocktop-v200).
 
 Optional: which device each block came from (`CLIENTS=on`, read from Firewalla's dnsmasq ACL log). See [Clients](docs/CONFIG.md#clients).
+
+Optional: alerts through ntfy or a webhook when pulls stop working, a list update fails, or a device is blocked far more than usual (`NOTIFY_URL`). See [Alerts](docs/CONFIG.md#alerts).
 
 ## Prerequisites
 

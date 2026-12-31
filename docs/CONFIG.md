@@ -19,7 +19,7 @@ All values are checked at startup. Bad config stops the container with exit code
 | `FW_LOG_DIR` | `/log/blocktop` | Folder holding Unbound's block log on the Firewalla |
 | `FW_LOG_NAME` | `blocks.log` | Active log file name |
 | `FW_UNBOUND_DIR` | `/home/pi/.firewalla/run/unbound` | Firewalla's bundled Unbound (used for `unbound-control log_reopen`) |
-| `SOURCE_NAME` | `firewalla` | Label stored with every hit (for a future multi-Firewalla setup) |
+| `SOURCE_NAME` | `firewalla` | Label stored with every hit |
 | `SSH_CONNECT_TIMEOUT` | `10` | Seconds |
 
 ## Running without a container
@@ -285,7 +285,7 @@ If the page says it was opened under a name it does not know, add that name to `
 
 ## JSON API
 
-`GET /api/summary?top=N` (top-N per window, default 5, capped at `TOP_N`), served with the web UI. Read-only. Flat keys for dashboards: `status`, `stale`, `last_success`, `blocked_<window>`, `block_pct_<window>` (`null` until there are two query-stat samples), `new_domains`; plus `windows[]` (`key`, `title`, `since`, `blocked`, `block_pct`, `top[]`, `lists[]` with `name`/`file`/`removed`/`blocked`/`share_pct`, and with `CLIENTS=on` `clients[]` with `client`/`name`/`count`) and `query_stats`. Windows hidden by `DAYS_KEEP_DATA` are left out.
+`GET /api/summary?top=N` (top-N per window, default 5, capped at `TOP_N`), served with the web UI. Read-only. Flat keys for dashboards: `status`, `stale`, `last_success`, `next_pull`, `newest_event`, `blocked_<window>`, `block_pct_<window>` (`null` until there are two query-stat samples), `new_domains`, `new_window_hours`, `generated`, `version`; plus `windows[]` (`key`, `title`, `since`, `blocked`, `block_pct`, `top[]`, `lists[]` with `name`/`file`/`removed`/`blocked`/`share_pct`, and with `CLIENTS=on` `clients[]` with `client`/`name`/`count`) and `query_stats`. Windows hidden by `DAYS_KEEP_DATA` are left out.
 
 gethomepage `customapi` example:
 
