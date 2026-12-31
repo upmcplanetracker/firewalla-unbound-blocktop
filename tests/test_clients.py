@@ -77,7 +77,7 @@ def test_parse_chunk_counts() -> None:
 
 def test_client_config(make_env, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
     names = tmp_path / "names"
-    names.write_text("# devices\n02-00-00-00-00-01=Eric's (iPad)\n02:00:00:00:00:02 = nuc, \n")
+    names.write_text("# devices\n02-00-00-00-00-01=Anna's (iPad)\n02:00:00:00:00:02 = nuc, \n")
     env = make_env(
         CLIENTS="on",
         CLIENT_NAMES_FILE=str(names),
@@ -85,7 +85,7 @@ def test_client_config(make_env, tmp_path: Path) -> None:  # type: ignore[no-unt
     )
     cfg = env.cfg
     assert cfg.clients_enabled and cfg.client_pull_minutes == 10
-    assert dict(cfg.client_names) == {MAC1: "Eric's (iPad)", MAC2: "nuc"}
+    assert dict(cfg.client_names) == {MAC1: "Anna's (iPad)", MAC2: "nuc"}
     assert clients.network_of(cfg, "", "2001:db8::9") == "VPN"
     assert clients.network_of(cfg, "198.51.100.1") == ""
 
@@ -319,7 +319,7 @@ def _seed(env) -> None:  # type: ignore[no-untyped-def]
 
 async def test_clients_view_and_client_screen(make_env) -> None:  # type: ignore[no-untyped-def]
     env = make_env(
-        CLIENTS="on", CLIENT_NAMES=f"{MAC1}=Eric's (iPad)", CLIENT_NETWORKS="LAN=192.0.2.0/24"
+        CLIENTS="on", CLIENT_NAMES=f"{MAC1}=Anna's (iPad)", CLIENT_NETWORKS="LAN=192.0.2.0/24"
     )
     _seed(env)
     app = BlocktopApp(env.cfg)
@@ -329,7 +329,7 @@ async def test_clients_view_and_client_screen(make_env) -> None:  # type: ignore
         await pilot.pause()
         table = app.query_one("#t-1h", DataTable)
         cells = {str(table.get_row_at(i)[1]) for i in range(table.row_count)}
-        assert "Eric's (iPad) · LAN" in {c.replace("\n", " ") for c in cells}  # names wrap
+        assert "Anna's (iPad) · LAN" in {c.replace("\n", " ") for c in cells}  # names wrap
         assert f"{MAC2} · LAN" in {c.replace("\n", "") for c in cells}
         table.focus()
         table.move_cursor(row=0)
@@ -342,7 +342,7 @@ async def test_clients_view_and_client_screen(make_env) -> None:  # type: ignore
         await pilot.pause()
         assert isinstance(app.screen, LiveScreen)
         live = app.screen.query_one("#live-table", DataTable)
-        assert "Eric's (iPad)" in {str(live.get_row_at(i)[4]) for i in range(live.row_count)}
+        assert "Anna's (iPad)" in {str(live.get_row_at(i)[4]) for i in range(live.row_count)}
 
 
 async def test_clients_view_off_message(make_env) -> None:  # type: ignore[no-untyped-def]

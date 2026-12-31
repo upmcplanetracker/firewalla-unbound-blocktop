@@ -22,8 +22,8 @@ def _install(env, variant: str) -> Path:  # type: ignore[no-untyped-def]
     for f in (LISTS / variant).glob("*.conf"):
         shutil.copy(f, d / f.name)
     (d / "p1-caddy.conf").write_text(
-        'server:\n  local-zone: "p1.rickinmarks.com." redirect\n'
-        '  local-data: "p1.rickinmarks.com. A 192.168.1.39"\n'
+        'server:\n  local-zone: "home.example.org." redirect\n'
+        '  local-data: "home.example.org. A 192.0.2.10"\n'
     )
     (d / "blocktop-logging.conf").write_text('server:\n    logfile: "/log/blocktop/blocks.log"\n')
     (d / "00-blocktop-allow.conf").write_text('server:\n    local-zone: "a.example." transparent\n')
