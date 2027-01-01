@@ -56,7 +56,7 @@ No breaking changes, and nothing to change in your Quadlet or compose file, unle
 
 **Breaking** (web UI, `/api/summary` and `/metrics`)
 
-- **The web port answers only under names it knows:** an IP address, a name without a dot, or a private name such as `pihole1.lan`. If you open it at a public DNS name (say `blocktop.example.org` through a reverse proxy), set `WEB_ALLOWED_HOSTS=blocktop.example.org` or `WEB_PUBLIC_URL` **before** you update. Otherwise it answers 403, and the page says what to set.
+- **The web port answers only under names it knows:** an IP address, a name without a dot, or a private name such as `server.lan`. If you open it at a public DNS name (say `blocktop.example.org` through a reverse proxy), set `WEB_ALLOWED_HOSTS=blocktop.example.org` or `WEB_PUBLIC_URL` **before** you update. Otherwise it answers 403, and the page says what to set.
 
 **Security**
 

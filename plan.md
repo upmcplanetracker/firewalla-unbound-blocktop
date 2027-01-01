@@ -11,7 +11,7 @@ htop-style text dashboard for what Firewalla's Unbound blocks. Top-20 lists for 
 
 ## Scope
 - **v1:** pull, parse, aggregate, TUI (1h/24h/7d/30d), pull-now + live 5-min window, retention, hardening, docs.
-- **Future (§13):** per-blocklist attribution (RPZ, or pull lists + match locally on pihole1), notifications, Prometheus, extras (§7).
+- **Future (§13):** per-blocklist attribution (RPZ, or pull lists + match locally on the server), notifications, Prometheus, extras (§7).
 
 ## 0. Verify on the Firewalla first (blocks design — do before coding)
 Run on box, paste output into repo `docs/samples/`:
@@ -139,7 +139,7 @@ Access: `podman exec -it blocktop blocktop` (TTY) and optional `textual serve` o
 ## 9. Container / deploy
 - Multi-stage slim image runs as **1000:1000** (`USER 1000:1000`; compose `user: "1000:1000"`; Quadlet `User=1000` `Group=1000` + `UserNS=keep-id:uid=1000,gid=1000` so bind mounts owned by host UID 1000 stay writable under rootless Podman; `/data` pre-chowned 1000:1000 in image; no shell-time chown/entrypoint root step), `read_only: true` rootfs + tmpfs `/tmp`, `cap_drop: [ALL]`, `no-new-privileges`, pinned deps + digest-pinned base, `HEALTHCHECK`.
 - Mounts: `~/firewalla-logs:/data/logs`, `blocktop-db:/data/db`, key + known_hosts `:ro`.
-- Ship `compose.yaml` **and** a rootless Podman Quadlet `blocktop.container` example (he runs Podman/Quadlet on pihole1).
+- Ship `compose.yaml` **and** a rootless Podman Quadlet `blocktop.container` example (he runs Podman/Quadlet on the server).
 - CI: GH Actions → GHCR, multi-arch amd64+arm64 (pure Python, no untested workarounds), tests + ruff + mypy + Trivy; Dependabot; CodeQL; immutable releases on.
 
 ## 10. Repo layout
@@ -150,7 +150,7 @@ docs/ {CONFIG.md, FIREWALLA.md, ARCHITECTURE.md}
 README.md  SECURITY.md  LICENSE(MIT)  Dockerfile  compose.yaml  blocktop.container  .env.example
 ```
 - README (short, per his style): title, one-paragraph summary, screenshot, **AI warning (built heavily with Claude)**, quick start (5 lines), hobby/not-for-profit note, "no thanks needed", links to docs. Everything else in docs/.
-- SECURITY.md: threat model (DNS logs = browsing history; client IPs), dedicated key with `from="<pihole1 IP>",no-pty,no-port-forwarding,no-agent-forwarding,no-X11-forwarding` (no forced command: would need a script on the box), pinned host key, remote writes limited to rename/delete of rotated block logs + `unbound-control log_reopen`, container hardening, UI bind 127.0.0.1 by default + basic auth if exposed, DB 0600, secrets via files not env where possible (`*_FILE` variants), vuln reporting via GitHub private advisories.
+- SECURITY.md: threat model (DNS logs = browsing history; client IPs), dedicated key with `from="<server IP>",no-pty,no-port-forwarding,no-agent-forwarding,no-X11-forwarding` (no forced command: would need a script on the box), pinned host key, remote writes limited to rename/delete of rotated block logs + `unbound-control log_reopen`, container hardening, UI bind 127.0.0.1 by default + basic auth if exposed, DB 0600, secrets via files not env where possible (`*_FILE` variants), vuln reporting via GitHub private advisories.
 
 ## 11. Test plan (concrete verification)
 - Unit: parser vs real fixtures (both formats, missing client, garbage lines, DST boundary).
@@ -179,7 +179,7 @@ README.md  SECURITY.md  LICENSE(MIT)  Dockerfile  compose.yaml  blocktop.contain
 ## 13. Future (post-v1) — leave hooks in v1
 1. **Per-blocklist attribution** (§3). v1: `list` column NULL, parser calls a pluggable `Attributor` (no-op in v1). Two options:
    - (a) **RPZ** zones with `rpz-log-name` — needs Firewalla conf change (`respip` module, RAM check).
-   - (b) **Index/match locally on pihole1**: container pulls blocklist files over the same SSH link (`FW_BLOCKLIST_GLOB`, mtime-checked), builds domain→lists map, label-walk match, multi-list credit. No Firewalla change; needs per-list files.
+   - (b) **Index/match locally on the server**: container pulls blocklist files over the same SSH link (`FW_BLOCKLIST_GLOB`, mtime-checked), builds domain→lists map, label-walk match, multi-list credit. No Firewalla change; needs per-list files.
    - Unlocks: list tag in Top-20, Blocklists view (`5`), "why blocked?" lookup, per-list counts. Env: `ATTRIBUTION_MODE=none|index|rpz`.
 2. **Notifications**: ntfy, generic webhook, SMTP email. Triggers: pull stale > N h, N consecutive pull failures, block spike vs 7d baseline, first-seen-blocked domain, noisy client. Dedup + cooldown + TZ-aware quiet hours. `NOTIFY_*` env; v1 schema gets an empty `alerts_sent(key, last_sent_utc)` table.
 3. Prometheus `/metrics` (opt-in).
@@ -374,7 +374,7 @@ CONFIG.md (new vars, the cache-hit note: "counts blocks that reached Unbound, no
 Branch `feat/flexible-booleans`. Every on/off setting accepts `on/off`, `true/false`, `yes/no`, `y/n`, `1/0`, `enable(d)/disable(d)`, any case (`config.TRUE_WORDS` / `FALSE_WORDS`). The off words also turn off `LOOKUP_URL` and the "0 = off" numbers (`HEARTBEAT_MINUTES`, `DEDUP_SECONDS`). The error lists the spellings, never the value.
 
 ## 28. Device names from Firewalla
-Branch `feat/firewalla-names`. Verified on the Gold Plus (2026-12-16): Redis `host:mac:<UPPER MAC>`; `name` = the name set in the app (differs from `dhcpName` exactly for renamed devices); `localDomain` = host part of Firewalla's `.lan` name; `bname`/`bonjourName`/`detect` come from Bonjour and are wrong for pihole1 ("Generic PCL Laser Printer") → never used.
+Branch `feat/firewalla-names`. Verified on the Gold Plus (2026-12-16): Redis `host:mac:<UPPER MAC>`; `name` = the name set in the app (differs from `dhcpName` exactly for renamed devices); `localDomain` = host part of Firewalla's `.lan` name; `bname`/`bonjourName`/`detect` come from Bonjour and are wrong for the server ("Generic PCL Laser Printer") → never used.
 - `CLIENT_NAMES_FIREWALLA` (default **on**): one read-only `redis-cli` per 200 MACs with every ACL read (`HMGET … name userLocalDomain localDomain dhcpName dnsmasq.dhcp.leaseName`, `GET local:domain:suffix`, suffix falls back to `lan`). Renames show up within `CLIENT_PULL_MINUTES`.
 - Order: `CLIENT_NAMES` › app name › `<host>.lan` › DHCP name › MAC. Picked at display time.
 - Names are network data: control characters stripped, 64 chars max, plain text only; only validated MACs/IPs go into click actions.
@@ -699,7 +699,7 @@ Branches `fix/boundary-hardening-5` here and in firewalla-huge-blocklists. Each 
 - **Not covered here:** DNS rebinding (the page then has the UI's own `Host`). Fixed in §45.
 
 ## 44. Zombie processes (Dec 25 2026, branch `fix/zombie-processes`, v2.4.4)
-- **Reported:** 1,173 zombies under `blocktop supervise` on pihole1.
+- **Reported:** 1,173 zombies under `blocktop supervise` on the server.
 - **Which kind:** not blocktop's own children, all of which are waited for, also after a timeout, a kill or an exception. They are left by ssh: `ControlPersist` keeps a background process, which PID 1 of the container inherits. blocktop was PID 1 and only waits for what it started. Reproduced with a real sshd and the supervisor as PID 1 of a PID namespace: two `[ssh] <defunct>` per connection.
 - **Fix:** `tini` as PID 1, in the image rather than as `RunInit=true`, so no Quadlet has to change. No `SIGCHLD`/`waitpid(-1)` in Python: either can take the exit status `subprocess` is waiting for.
 - **Tests:** `tests/zombie_cycles.py` runs 96 commands (working, failing, timing out, interrupted) and counts what is left: under the image's init in `pytest`, with a control that has none, and in the finished image. Pull requests now build the image to run it; before, a Dockerfile change ran for the first time in a release.

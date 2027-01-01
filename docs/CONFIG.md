@@ -327,10 +327,10 @@ gethomepage `customapi` example:
 
 ```yaml
 - blocktop:
-    href: http://pihole1.lan:8083
+    href: http://server.lan:8083
     widget:
       type: customapi
-      url: http://pihole1.lan:8083/api/summary
+      url: http://server.lan:8083/api/summary
       refreshInterval: 60000
       mappings:
         - { field: blocked_24h, label: Blocked 24h, format: number }
@@ -347,7 +347,7 @@ scrape_configs:
   - job_name: blocktop
     scrape_interval: 30s
     static_configs:
-      - targets: ["pihole1.lan:8083"]
+      - targets: ["server.lan:8083"]
 ```
 
 | Metric | Meaning |
